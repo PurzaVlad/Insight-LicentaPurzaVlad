@@ -1,15 +1,16 @@
-# App Store: Insight 1.3
+# App Store: Insight 1.2
 
 ## What's New
 
 ```
-Insight 1.3 brings a better AI model and a safer home for your documents.
+Insight 1.2 brings a better AI model and a safer home for your documents.
 
 • New on-device AI model: more accurate answers and summaries
 • Back up and restore: save all your documents in one password-protected file and bring them back on any iPhone
 • New Liquid Glass design on iOS 26 and later
 • Forgot your password? You can now reset it from the sign-in screen
 • Clearer choices before a file is sent for conversion
+• Support for the age range rules that apply in some US states
 • Many fixes for reliability and speed
 
 After updating, Insight downloads the new AI model once (about 1.2 GB). On mobile data it waits for Wi-Fi or asks you first. Your documents stay where they are.
