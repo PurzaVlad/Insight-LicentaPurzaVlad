@@ -1,12 +1,6 @@
 import Foundation
 import React
 
-enum ConversionPrivacyPolicy {
-    static let uploadedDataDescription = "Only the selected file bytes plus extension metadata are uploaded when server conversion is required."
-    static let serverRetentionDescription = "Server retention target: immediate delete after conversion response."
-    static let authScopeDescription = "Authorization token is scoped to conversion endpoints."
-}
-
 @objc(ConversionService)
 class ConversionService: NSObject {
     private let maxRetries = 3

@@ -147,6 +147,7 @@ struct FolderDocumentsView: View {
         } label: {
             Image(systemName: "arrow.up.arrow.down")
                 .font(.system(size: 16, weight: .semibold))
+                .accessibilityLabel("Sort")
         }
     }
 
@@ -672,7 +673,7 @@ struct FolderDocumentsView: View {
             SettingsView()
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
-                .modifier(SettingsSheetBackgroundModifier())
+                .legacySheetMaterial()
     }
             .sheet(isPresented: $showingDocumentPicker) {
             DocumentPicker { urls in

@@ -47,36 +47,23 @@ struct NativeChatView: View {
         case newTopic = "new_topic"
     }
 
-    private enum ExpectedAnswerType: String, Codable {
-        case number = "number"
-        case date = "date"
-        case entity = "entity"
-        case paragraph = "paragraph"
-        case yesno = "yesno"
-    }
-
     struct QueryAnalysis: Codable {
         let intent: String
         let rewrittenQuery: String
         let focusTerms: [String]
         let softExpansions: [String]
-        let language: String
         let needsPreviousDocBias: Bool
-        let expectedAnswerType: String
-        let mustNotAnswer: Bool
 
         enum CodingKeys: String, CodingKey {
             case intent
             case rewrittenQuery = "rewritten_query"
             case focusTerms = "focus_terms"
             case softExpansions = "soft_expansions"
-            case language
             case needsPreviousDocBias = "needs_previous_doc_bias"
-            case expectedAnswerType = "expected_answer_type"
-            case mustNotAnswer = "must_not_answer"
         }
     }
 
+    @FocusState private var isInputFocused: Bool
     @State private var input: String = ""
     @State var messages: [ChatMessage] = []
     @State private var isGenerating: Bool = false
@@ -86,6 +73,7 @@ struct NativeChatView: View {
     @State private var conversationState = ConversationState()
     @EnvironmentObject var documentManager: DocumentManager
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var modelStatus = ModelStatus.shared
     @State private var showingSettings = false
     @State private var showingScopePicker = false
     @State var scopedDocumentIds: Set<UUID> = []
@@ -93,6 +81,7 @@ struct NativeChatView: View {
     // Conversation history
     @State private var conversations: [PersistedConversation] = []
     @State private var currentConversationId: UUID? = nil
+    @State private var conversationsOwner: String?
     @State private var showingHistory: Bool = false
     @State private var isTitlePending: Bool = false
 
@@ -106,17 +95,20 @@ struct NativeChatView: View {
 
     // Preprompt (computed so it can be scope-aware)
     var chatPreprompt: String {
+        let instructions: String
         if isScopeActive, scopedDocuments.count == 1, let doc = scopedDocuments.first {
-            return "You are helping the user understand \"\(doc.title)\". Read the passages and answer the question. Quote or paraphrase what the passages say — give a real answer even if partial."
+            instructions = "You are helping the user understand \"\(doc.title)\". Read the passages and answer the question. Quote or paraphrase what the passages say — give a real answer even if partial."
+        } else if !isScopeActive {
+            instructions = "Read the passages from multiple documents and answer the question. Synthesize across sources and cite which document each piece of information comes from. If the user is continuing a conversation, keep prior context in mind."
+        } else {
+            instructions = "Read the passages and answer the question. Give a direct, complete answer even if partial — and if you're following up on something mentioned earlier, refer to that context naturally."
         }
-        if !isScopeActive {
-            return "Read the passages from multiple documents and answer the question. Synthesize across sources and cite which document each piece of information comes from. If the user is continuing a conversation, keep prior context in mind."
-        }
-        return "Read the passages and answer the question. Give a direct, complete answer even if partial — and if you're following up on something mentioned earlier, refer to that context naturally."
+        return instructions + " Use only the passages. Interpret obvious spelling mistakes in the question. Answer supported parts first. For any missing detail, say what is missing without guessing. If sources disagree, use an explicit correction or superseding document; if there is none, report the disagreement. Answer directly and only what was asked, without repeating the question or adding other facts."
     }
     let historyLimit = 4
     var selectionMaxDocs: Int { isScopeActive ? 2 : 5 }
-    var activeContextCharBudget: Int { isScopeActive ? 2200 : 3200 }
+    /// Room for `expandedEvidenceLimit` whole passages with their document titles.
+    let activeContextCharBudget = 3600
     private let folderContextCharBudget = 500
     let minContextReserveChars = 450
     let maxSummaryCharsPerDoc = 420
@@ -154,7 +146,7 @@ struct NativeChatView: View {
                                     .foregroundStyle(.primary)
                                 Text("Select a document and start a conversation, or ask a general question.")
                                     .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Color.secondary)
                                     .multilineTextAlignment(.center)
                                     .padding(.horizontal, 32)
                             }
@@ -220,7 +212,7 @@ struct NativeChatView: View {
                 SettingsView()
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
-                    .modifier(SharedSettingsSheetBackgroundModifier())
+                    .legacySheetMaterial()
             }
             .sheet(isPresented: $showingScopePicker) {
                 ScopePickerSheet(selectedIds: $scopedDocumentIds)
@@ -247,8 +239,15 @@ struct NativeChatView: View {
             .onChange(of: showingHistory) { showing in
                 if showing { loadConversationsFromDisk() }
             }
-            .safeAreaInset(edge: .bottom) {
+            .bottomBar {
                 VStack(spacing: 0) {
+                    if modelStatus.phase != .ready {
+                        ModelStatusBanner()
+                            .padding(14)
+                            .floatingPanel(cornerRadius: 20, fallback: Color(.secondarySystemGroupedBackground))
+                            .padding(.horizontal, 16)
+                            .padding(.top, 8)
+                    }
                     if !isScopeActive && !documentManager.documents.isEmpty {
                         HStack(spacing: 4) {
                             Image(systemName: "doc.on.doc")
@@ -256,11 +255,13 @@ struct NativeChatView: View {
                             Text("Asking all \(documentManager.documents.count) documents")
                                 .font(.caption2)
                         }
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .floatingPanel(cornerRadius: 12, fallback: Color.clear)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20)
+                        .padding(.horizontal, 16)
                         .padding(.top, 6)
-                        .padding(.bottom, 2)
                     }
                     inputBar
                 }
@@ -282,30 +283,18 @@ struct NativeChatView: View {
         return inputMaxCornerRadius - (inputMaxCornerRadius - inputMinCornerRadius) * t
     }
 
-    @ViewBuilder
     private var scopeButton: some View {
-        if isScopeActive {
-            Button { showingScopePicker = true } label: {
-                Image(systemName: "scope")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
-                    .background(Color.accentColor, in: Circle())
-                    .ifAvailableiOS26GlassCircle(isActive: false)
-            }
-            .buttonStyle(.plain)
-        } else {
-            Button { showingScopePicker = true } label: {
-                Image(systemName: "scope")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(Color.primary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
-                    .ifAvailableiOS26GlassCircle(isActive: false)
-            }
-            .buttonStyle(.plain)
+        Button { showingScopePicker = true } label: {
+            Image(systemName: "scope")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(isScopeActive ? Color.white : Color.primary)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+                .floatingCircle(tint: isScopeActive ? Color("Primary") : nil)
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Choose documents")
+        .accessibilityValue(isScopeActive ? "\(scopedDocumentIds.count) selected" : "All documents")
     }
 
     private var inputBar: some View {
@@ -313,7 +302,8 @@ struct NativeChatView: View {
         let hasText = !trimmed.isEmpty
 
         return VStack(spacing: 0) {
-            HStack(spacing: 12) {
+            GlassGroup(spacing: 8) {
+                HStack(spacing: 12) {
                 scopeButton
 
                 HStack(alignment: .center, spacing: 6) {
@@ -321,8 +311,10 @@ struct NativeChatView: View {
                         .textFieldStyle(.plain)
                         .font(.system(size: 17))
                         .lineLimit(1...6)
-                        .frame(minHeight: 24)
+                        .frame(minHeight: 32)
+                        .contentShape(Rectangle())
                         .disabled(isGenerating)
+                        .focused($isInputFocused)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.leading, 12)
                         .padding(.trailing, 6)
@@ -334,16 +326,23 @@ struct NativeChatView: View {
                             .font(.system(size: 16, weight: .semibold))
                     }
                     .disabled(!hasText && !isGenerating)
+                    // Solid on purpose: it sits on the glass of the input field.
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
-                    .ifAvailableiOS17CircleBorder()
+                    .buttonBorderShape(.circle)
+                    .accessibilityLabel(isGenerating ? "Stop" : "Send")
                     .tint(Color("Primary"))
                     .frame(width: 32, height: 32)
                 }
                 .padding(.trailing, 6)
                 .padding(.vertical, 6)
                 .frame(minHeight: 44)
-                .ifAvailableiOS26GlassBackground(cornerRadius: inputCornerRadius)
+                .floatingPanel(
+                    cornerRadius: inputCornerRadius,
+                    interactive: true,
+                    fallback: Color(.secondarySystemGroupedBackground)
+                )
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)
@@ -368,6 +367,8 @@ struct NativeChatView: View {
         let userMsg = ChatMessage(role: "user", text: trimmed, date: Date())
         messages.append(userMsg)
         input = ""
+        // Without this the keyboard comes back over the answer when the field is enabled again.
+        isInputFocused = false
         isGenerating = true
 
         // Start or update the persisted conversation
@@ -381,6 +382,7 @@ struct NativeChatView: View {
     }
 
     private func resetConversation() {
+        stopGeneration()
         input = ""
         messages = []
         isGenerating = false
@@ -405,14 +407,22 @@ struct NativeChatView: View {
 
     // MARK: - Conversation History
 
+    /// This view can outlive a sign-out. Never write one person's chats into another's library.
+    private func persistConversations(_ conversations: [PersistedConversation]) throws {
+        guard conversationsOwner == PersistenceService.shared.userID else { return }
+        try PersistenceService.shared.saveConversations(conversations)
+    }
+
     private func loadConversationsFromDisk() {
+        conversationsOwner = conversationsOwner ?? PersistenceService.shared.userID
+        guard conversationsOwner == PersistenceService.shared.userID else { return }
         do {
             let all = try PersistenceService.shared.loadConversations()
             let cutoff = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
             let recent = all.filter { $0.updatedAt >= cutoff }
             conversations = recent
             if recent.count < all.count {
-                try? PersistenceService.shared.saveConversations(recent)
+                try? persistConversations(recent)
             }
         } catch {
             AppLogger.ui.error("Failed to load conversations: \(error.localizedDescription)")
@@ -464,7 +474,7 @@ struct NativeChatView: View {
         currentConversationId = conversation.id
         isTitlePending = true
         do {
-            try PersistenceService.shared.saveConversations(conversations)
+            try persistConversations(conversations)
         } catch {
             AppLogger.ui.error("Failed to save new conversation: \(error.localizedDescription)")
         }
@@ -479,19 +489,22 @@ struct NativeChatView: View {
             conversations[idx].updatedAt = Date()
         }
         do {
-            try PersistenceService.shared.saveConversations(conversations)
+            try persistConversations(conversations)
         } catch {
             AppLogger.ui.error("Failed to update conversation: \(error.localizedDescription)")
         }
     }
 
     private func loadConversation(_ conversation: PersistedConversation) {
+        // An answer still being written belongs to the chat we are leaving.
+        stopGeneration()
         flushCurrentConversationToDisk()
         messages = conversation.messages.map {
             ChatMessage(id: $0.id, role: $0.role, text: $0.text, date: $0.date)
         }
         currentConversationId = conversation.id
-        isTitlePending = false
+        // A chat that was closed before it got a name can still get one.
+        isTitlePending = conversation.title == "New Chat"
         conversationState.reset()
     }
 
@@ -502,7 +515,7 @@ struct NativeChatView: View {
             isTitlePending = false
         }
         do {
-            try PersistenceService.shared.saveConversations(conversations)
+            try persistConversations(conversations)
         } catch {
             AppLogger.ui.error("Failed to delete conversation: \(error.localizedDescription)")
         }
@@ -523,7 +536,7 @@ struct NativeChatView: View {
                 if let idx = self.conversations.firstIndex(where: { $0.id == convId }) {
                     self.conversations[idx].title = String(title)
                     do {
-                        try PersistenceService.shared.saveConversations(self.conversations)
+                        try persistConversations(self.conversations)
                     } catch {
                         AppLogger.ui.error("Failed to save conversation title: \(error.localizedDescription)")
                     }
@@ -578,7 +591,7 @@ struct NativeChatView: View {
                     if self.activeChatGenerationId != generationId { return }
                     self.isGenerating = false
                     if error.localizedDescription != "CANCELLED" {
-                        self.messages.append(ChatMessage(role: "assistant", text: "Error: \(error.localizedDescription)", date: Date()))
+                        self.messages.append(ChatMessage(role: "assistant", text: error.localizedDescription, date: Date()))
                     }
                 }
             }
@@ -717,8 +730,7 @@ struct NativeChatView: View {
                     }
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Button("Done") { dismiss() }
-                            .foregroundColor(.primary)
-                            .buttonStyle(.borderedProminent)
+                            .primaryActionStyle()
                             .tint(Color("Primary"))
                             .disabled(selectedIds.isEmpty)
                     }
@@ -839,7 +851,7 @@ struct NativeChatView: View {
             HStack(spacing: 8) {
                 Text("Thinking…")
                     .font(.body)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 4)
@@ -851,62 +863,6 @@ struct NativeChatView: View {
             }
             .onDisappear {
                 isPulseOn = false
-            }
-        }
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func ifAvailableiOS17CircleBorder() -> some View {
-        self
-            .buttonBorderShape(.circle)
-    }
-
-    @ViewBuilder
-    func ifAvailableiOS26GlassButton(isActive: Bool) -> some View {
-        if #available(iOS 26.0, *) {
-            if isActive {
-                self
-                    .buttonStyle(.borderedProminent)
-            } else {
-                self
-                    .buttonStyle(.glass)
-            }
-        } else {
-            if isActive {
-                self
-                    .buttonStyle(.borderedProminent)
-            } else {
-                self
-                    .buttonStyle(.bordered)
-            }
-        }
-    }
-
-    @ViewBuilder
-    func ifAvailableiOS26GlassBackground(cornerRadius: CGFloat) -> some View {
-        if #available(iOS 26.0, *) {
-            self
-                .glassEffect(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        } else {
-            self
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        }
-    }
-
-    @ViewBuilder
-    func ifAvailableiOS26GlassCircle(isActive: Bool) -> some View {
-        if #available(iOS 26.0, *) {
-            self.glassEffect(in: Circle())
-        } else {
-            if isActive {
-                self
-                    .background(Color("Primary").opacity(0.15), in: Circle())
-                    .overlay(Circle().stroke(Color("Primary").opacity(0.4), lineWidth: 1))
-            } else {
-                self
-                    .background(Color(.secondarySystemGroupedBackground), in: Circle())
             }
         }
     }

@@ -460,6 +460,39 @@ private func normalizedConversionBaseName(_ title: String) -> String {
     return base.isEmpty ? "Converted_Document" : base
 }
 
+/// Our server hands PDF to Word, Excel and PowerPoint to one of `thirdPartyConverters`.
+/// It does every other conversion itself.
+func usesThirdPartyConversion(from source: ConversionView.DocumentFormat, to target: ConversionView.DocumentFormat) -> Bool {
+    source == .pdf && (target == .docx || target == .xlsx || target == .pptx)
+}
+
+let thirdPartyConverters = "CloudConvert, Adobe PDF Services or Cloudmersive"
+
+let thirdPartyConversionBlockedMessage =
+    "Turning a PDF into an editable Office file needs an outside service, and Privacy-preserving mode is on. " +
+    "You can turn it off in Preferences."
+
+/// The server answers with short codes; these are the ones a person can do something about.
+private func conversionServerMessage(for code: String) -> String {
+    switch code {
+    case "unauthorized", "user_disabled", "anonymous_auth_not_allowed":
+        return "Your sign-in has expired. Sign in again and retry."
+    case "payload_too_large":
+        return "This file is too large to convert."
+    case "invalid_file_structure", "empty_body":
+        return "This file is damaged or in an unsupported format."
+    case "too_many_concurrent_conversions", "too_many_requests", "limit_check_unavailable", "security_backend_unavailable":
+        return "The conversion service is busy. Try again in a minute."
+    case "conversion_timed_out":
+        return "The conversion took too long. Try again, or use a smaller file."
+    case "monthly_limit_exceeded", "global_monthly_cap_exceeded", "pdf_to_office_no_free_quota", "ocr_no_engine_available":
+        return "The conversion limit for this month has been reached."
+    default:
+        AppLogger.conversion.error("Conversion server answered: \(code)")
+        return "The conversion failed on the server. Try again later."
+    }
+}
+
 private enum ServerConversionMode: String {
     case ocrEditable = "ocr"
     case visualImage = "image"
@@ -503,7 +536,7 @@ private func convertViaServer(
     let idToken = AuthService.shared.currentIDTokenSync()
     guard !idToken.isEmpty else {
         AppLogger.conversion.error("convertViaServer: idToken is empty — user not signed in")
-        return (nil, "Not signed in.", nil)
+        return (nil, "Sign in to an account to convert files.", nil)
     }
     AppLogger.conversion.debug("convertViaServer: got idToken (len=\(idToken.count)), sending request to \(String(describing: components?.url))")
     request.setValue("Bearer \(idToken)", forHTTPHeaderField: "Authorization")
@@ -513,6 +546,16 @@ private func convertViaServer(
     request.setValue(fileExtension(for: document.type), forHTTPHeaderField: "X-File-Ext")
     if let mode {
         request.setValue(mode.rawValue, forHTTPHeaderField: "X-Conversion-Mode")
+    }
+    let source = conversionFormatFromDocumentType(document.type)
+    if usesThirdPartyConversion(from: source, to: targetFormat) {
+        guard !UserDefaults.standard.bool(forKey: "useLibreOfficeEngine") else {
+            return (nil, thirdPartyConversionBlockedMessage, nil)
+        }
+        // Only reached after the user agreed to the named services in ConvertView.
+        request.setValue("1", forHTTPHeaderField: "X-Third-Party-Consent")
+    } else {
+        request.setValue("libreoffice", forHTTPHeaderField: "X-Conversion-Engine")
     }
     request.timeoutInterval = 180
     let semaphore = DispatchSemaphore(value: 0)
@@ -575,7 +618,7 @@ private func convertViaServer(
                     shouldRetry = true
                     return
                 } else {
-                    errorMessage = trimmed
+                    errorMessage = conversionServerMessage(for: lower)
                 }
                 return
             }

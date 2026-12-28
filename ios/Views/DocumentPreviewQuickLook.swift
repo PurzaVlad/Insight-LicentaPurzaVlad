@@ -114,7 +114,7 @@ struct DocumentPreviewContainerView: View {
                 } label: {
                     Label("AI Summary", systemImage: "brain.head.profile")
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryActionStyle()
                 .tint(Color("Primary"))
             }
         }
@@ -146,9 +146,8 @@ struct DocumentPreviewContainerView: View {
                 previewBottomToolbar
             }
             .toolbar(.visible, for: .navigationBar)
-            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar(.visible, for: .bottomBar)
-            .toolbarBackground(.visible, for: .bottomBar)
+            .legacyPreviewBars()
         }
         .interactiveDismissDisabled(true)
         .simultaneousGesture(edgeSwipeToDismiss)
@@ -320,8 +319,9 @@ struct SearchInDocumentSheet: View {
                         Image(systemName: "checkmark")
                             .font(.system(size: 14, weight: .bold))
                             .frame(width: 18, height: 18)
+                            .accessibilityLabel("Done")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .primaryActionStyle()
                     .tint(Color("Primary"))
                 }
             }

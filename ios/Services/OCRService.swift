@@ -16,7 +16,7 @@ class OCRService {
     func performOCR(on image: UIImage, pageIndex: Int) -> (text: String, page: OCRPage) {
         guard let processedImage = preprocessImage(image),
               let cgImage = processedImage.cgImage else {
-            print("⚠️ OCRService: Failed to process image")
+            AppLogger.fileProcessing.error("OCR: could not process image")
             return ("Could not process image", OCRPage(pageIndex: pageIndex, blocks: []))
         }
 
@@ -60,10 +60,10 @@ class OCRService {
                     .replacingOccurrences(of: "\n\n+", with: "\n", options: .regularExpression)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
             } else {
-                print("⚠️ OCRService: No results returned")
+                AppLogger.fileProcessing.warning("OCR returned no results")
             }
         } catch {
-            print("❌ OCRService: \(error.localizedDescription)")
+            AppLogger.fileProcessing.error("OCR failed: \(error.localizedDescription)")
             recognizedText = "OCR failed: \(error.localizedDescription)"
         }
 
@@ -164,7 +164,7 @@ class OCRService {
     }
 
     /// Renders a PDF page as an image for OCR processing
-    private func renderPDFPageForOCR(_ page: PDFPage) -> UIImage? {
+    func renderPDFPageForOCR(_ page: PDFPage) -> UIImage? {
         let pageRect = page.bounds(for: .mediaBox)
         if pageRect.width <= 0 || pageRect.height <= 0 { return nil }
 

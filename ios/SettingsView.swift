@@ -38,6 +38,9 @@ struct SettingsView: View {
     @State private var passcodeErrorMessage = ""
 
     @State private var showingDeleteAccountConfirm = false
+    @State private var deletePassword = ""
+    @State private var showingResetVaultConfirm = false
+    @ObservedObject private var modelStatus = ModelStatus.shared
     @State private var showingWithdrawConsentConfirm = false
     @State private var isDeletingAccount = false
     @State private var accountErrorMessage: String? = nil
@@ -132,13 +135,31 @@ struct SettingsView: View {
                     }
                 }
 
+                Section {
+                    NavigationLink {
+                        BackupView()
+                    } label: {
+                        Label("Back Up & Restore", systemImage: "externaldrive")
+                    }
+                } header: {
+                    Text("Documents")
+                } footer: {
+                    Text("Your documents exist only on this iPhone. Deleting Insight deletes them too, and iCloud backups don't include them.")
+                }
+
+                if modelStatus.phase != .ready {
+                    Section(header: Text("AI Model")) {
+                        ModelStatusBanner()
+                    }
+                }
+
                 Section(header: Text("Conversion")) {
                     Toggle(isOn: $useLibreOfficeEngine) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Privacy-preserving mode")
-                            Text("Files are processed on our server only — no data sent to third-party services.")
+                            Text("When on, files never go to outside services. PDF to Word, Excel and PowerPoint needs one, so it is turned off.")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color.secondary)
                         }
                     }
                     .tint(Color("Primary"))
@@ -187,7 +208,7 @@ struct SettingsView: View {
                             .font(.footnote)
                             .foregroundColor(.red)
                         Button("Reset Local Vault", role: .destructive) {
-                            documentManager.resetLocalVault()
+                            showingResetVaultConfirm = true
                         }
                     }
                 }
@@ -209,13 +230,22 @@ struct SettingsView: View {
         } message: {
             Text(passcodeErrorMessage)
         }
+        .alert("Delete All Documents?", isPresented: $showingResetVaultConfirm) {
+            Button("Delete Everything", role: .destructive) { documentManager.resetLocalVault() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This permanently deletes every document, folder and chat stored on this iPhone. Try reopening Insight first.")
+        }
         .alert("Delete Account", isPresented: $showingDeleteAccountConfirm) {
+            if authService.needsPasswordToDeleteAccount {
+                SecureField("Password", text: $deletePassword)
+            }
             Button("Delete", role: .destructive) {
                 Task { await deleteAccount() }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This will permanently delete your account and all associated data. This action cannot be undone.")
+            Text("This permanently deletes your account and every document stored on this iPhone. This action cannot be undone. You may be asked to sign in once more.")
         }
         .alert("Withdraw Consent", isPresented: $showingWithdrawConsentConfirm) {
             Button("Withdraw", role: .destructive) {
@@ -223,7 +253,7 @@ struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The AI model consent will be reset. You will be asked again on next launch. Your account will be signed out.")
+            Text("The AI model will be deleted from this iPhone and AI features will stop. You will be signed out. Your documents stay.")
         }
         .sheet(isPresented: $showingPasscodeSheet) {
             NavigationStack {
@@ -311,10 +341,21 @@ struct SettingsView: View {
     }
 
     private func deleteAccount() async {
+        guard let window = UIApplication.shared.connectedScenes
+            .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return }
+        let userID = authService.currentUserID
         isDeletingAccount = true
         accountErrorMessage = nil
+        defer { deletePassword = "" }
         do {
-            try await authService.deleteAccount()
+            try await authService.deleteAccount(password: deletePassword, window: window)
+            // Signing out leaves the library selected, so this removes the deleted account's files.
+            if PersistenceService.shared.userID == userID {
+                _ = KeychainService.deletePasscode()
+                documentManager.resetLocalVault()
+            }
+        } catch let error as AuthServiceError where error == .appleSignInCancelled {
+            // Changed their mind.
         } catch {
             accountErrorMessage = error.localizedDescription
         }
@@ -322,9 +363,7 @@ struct SettingsView: View {
     }
 
     private func withdrawConsent() {
-        UserDefaults.standard.removeObject(forKey: "modelDownloadConsented")
-        UserDefaults.standard.removeObject(forKey: "modelDownloadDeclined")
-        UserDefaults.standard.removeObject(forKey: "modelReady")
+        ModelStatus.shared.removeModel()
         hasSeenModelConsent = false
         authService.signOut()
     }

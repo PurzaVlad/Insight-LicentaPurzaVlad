@@ -1,7 +1,7 @@
 # Privacy Policy
 
 **Effective date:** May 25, 2026  
-**Last updated:** May 25, 2026
+**Last updated:** December 28, 2026
 
 This Privacy Policy explains how Insight ("the app", "we", "us") handles your information when you use the Insight application on iOS.
 
@@ -30,26 +30,32 @@ All documents you import, scan, or create within Insight are:
 - Protected by iOS Data Protection (encrypted at rest)
 - Protected by your passcode and Face ID
 
-We do **not** have access to your documents.
+We do **not** have access to your documents. The only exception is a file you choose to convert (see 2.3).
+
+You can save a backup of your documents to a place you choose, such as iCloud Drive. The backup is protected by a password unless you turn that off. We never receive it.
 
 ### 2.3 File Conversion
-Insight includes an optional file conversion feature (e.g. converting DOCX to PDF). When you use this feature:
-- The file is transmitted over an encrypted HTTPS connection to a conversion server (hosted on Google Cloud Run)
-- The conversion server processes the file and returns the result immediately
-- **The server does not retain or store your file after conversion.** The file is deleted from server memory upon response.
-- Conversion is a user-initiated action; no files are sent without your explicit request
+Insight includes an optional file conversion feature. It needs an account. When you use it:
+- The file is sent over an encrypted HTTPS connection to our conversion server (hosted on Google Cloud Run). The file's name is not sent.
+- **Office files to PDF** are converted on our server only.
+- **PDF to Word, Excel or PowerPoint** needs an outside service. Our server passes the file to one of these: CloudConvert, Adobe PDF Services or Cloudmersive. The app names them and asks for your permission before the first such conversion. They handle the file under their own privacy policies.
+- If you turn on **Privacy-preserving mode** in Preferences, files are never passed to outside services, and PDF to Word, Excel and PowerPoint through our server is unavailable.
+- **Our server does not keep your file after conversion.**
+- Conversion only starts when you ask for it; no files are sent otherwise.
+
+To run the service and prevent abuse, our server keeps for your account a monthly count of conversions and the date you accepted the use of outside services. It also keeps a technical record of each conversion for up to 90 days: a coded account identifier, the time, the file formats, the file size, the service used and whether it worked. IP addresses are used for a short time to limit abuse. None of these contain your document or its name.
 
 ### 2.4 On-Device AI Model
-The AI model (approximately 1,2 GB) is downloaded from a public model repository (Hugging Face) upon your explicit consent during first-time setup. The model file is stored locally and never re-uploaded.
+The AI model (approximately 1.2 GB) is downloaded from a public model repository (Hugging Face) upon your explicit consent during first-time setup. The model file is stored locally and never re-uploaded.
 
 ### 2.5 Usage Data
-We do not currently collect analytics or usage telemetry.
+We do not collect analytics or usage telemetry. The only records we keep are the conversion records described in 2.3.
 
 ---
 
 ## 3. Information We Do Not Collect
 
-- We do **not** collect your document contents
+- We do **not** collect your document contents (files you choose to convert are processed as described in 2.3)
 - We do **not** use your data for advertising
 - We do **not** sell your data to third parties
 - We do **not** track you across other apps or websites
@@ -74,6 +80,9 @@ We do not currently collect analytics or usage telemetry.
 | Google Sign-In | OAuth authentication | https://policies.google.com/privacy |
 | Apple Sign-In | OAuth authentication | https://www.apple.com/legal/privacy/ |
 | Google Cloud Run | File conversion server | https://cloud.google.com/terms/cloud-privacy-notice |
+| CloudConvert (Lunaweb GmbH) | PDF to Office conversion, only with your permission | https://cloudconvert.com/privacy |
+| Adobe PDF Services | PDF to Office conversion, only with your permission | https://www.adobe.com/privacy/policy.html |
+| Cloudmersive | PDF to Office conversion, only with your permission | https://cloudmersive.com/privacy-policy |
 | Hugging Face | AI model download source | https://huggingface.co/privacy |
 
 ---
@@ -87,9 +96,9 @@ Insight is not directed to children under 13 years of age. We do not knowingly c
 ## 7. Your Rights
 
 You can:
-- **Delete your account** at any time from Settings → Account → Delete Account Permanently. This removes your authentication credentials from Firebase.
+- **Delete your account** at any time from Settings → Account → Delete Account Permanently. This removes your account from Firebase, the conversion count and permission kept on our server, and the documents stored on your device.
 - **Delete your documents** at any time from within the app. Documents are only stored on your device.
-- **Withdraw AI model consent** at any time from Settings → Privacy → Withdraw AI Model Consent. This will reset the AI model download and sign you out.
+- **Withdraw AI model consent** at any time from Settings → Privacy → Withdraw AI Model Consent. This deletes the AI model from your device and signs you out. Your documents stay.
 - **Contact us** with any privacy questions at contact.insightapp@gmail.com.
 
 ---
@@ -98,7 +107,8 @@ You can:
 
 - Account data: retained until you delete your account
 - Documents: stored locally on your device; deleted when you remove them or uninstall the app
-- Conversion server: files are not retained after conversion (immediate deletion)
+- Conversion server: files are not kept after conversion; technical records are kept for up to 90 days
+- Backups you create: kept wherever you save them, until you delete them
 
 ---
 

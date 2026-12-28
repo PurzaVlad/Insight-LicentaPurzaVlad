@@ -42,23 +42,6 @@ extension View {
     }
 }
 
-// ViewModifier for navigation bar transparency
-struct NavBarBlurModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .toolbarColorScheme(.none, for: .navigationBar)
-    }
-}
-
-// ViewModifier for tab bar transparency
-struct TabBarBackgroundModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .toolbarBackground(.hidden, for: .tabBar)
-    }
-}
-
 // ViewModifier for hiding scroll content background
 struct HideScrollBackgroundModifier: ViewModifier {
     func body(content: Content) -> some View {
@@ -79,12 +62,6 @@ extension View {
     }
 }
 
-struct SharedSettingsSheetBackgroundModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        content.presentationBackground(.regularMaterial)
-    }
-}
-
 struct TabContainerView: View {
     // Tab bar and navigation bar appearance is configured in AppDelegate
 
@@ -97,16 +74,13 @@ struct TabContainerView: View {
     @State private var lastNonSearchTab: AppTab = .home
     @AppStorage("appTheme") private var appThemeRaw = AppTheme.system.rawValue
     @AppStorage("modelReady") private var modelReady = false
-    @Environment(\.scenePhase) private var scenePhase
     @State private var previewItem: PreviewItem?
     @State private var summaryDocument: Document?
     @AppStorage("pendingToolsDeepLink") private var pendingToolsDeepLink = ""
     @AppStorage("pendingConvertDeepLink") private var pendingConvertDeepLink = ""
     @State private var isInitialStartupLoadingVisible = true
-    @State private var modelDownloadProgress: Double = 0
-    private let modelWasReadyAtLaunch = UserDefaults.standard.bool(forKey: "modelReady")
     @State private var hasPassedStartupGate = false
-    @State private var startupLoadingReadyPollToken: Int = 0
+    @State private var hasCheckedLaunchLock = false
     @State private var operationLoadingCount = 0
     @State private var isOperationLoadingVisible = false
     @State private var operationLoadingVisibilityToken: Int = 0
@@ -167,15 +141,6 @@ struct TabContainerView: View {
                     }
             }
 
-            if lockManager.isLocked {
-                LockOverlayView(lockManager: lockManager, onSignOut: {
-                    lockManager.isLocked = false
-                    lockManager.showingPasscodeEntry = false
-                    lockManager.passcodeEntry = ""
-                    authService.signOut()
-                })
-            }
-
             if isOperationLoadingVisible && !isInitialStartupLoadingVisible {
                 LoadingScreenView2(showsSuccess: isOperationLoadingShowingSuccess)
                     .transition(.opacity)
@@ -184,7 +149,7 @@ struct TabContainerView: View {
             }
 
             if isInitialStartupLoadingVisible {
-                LoadingScreenView(isModelInstalling: !modelWasReadyAtLaunch, downloadProgress: modelDownloadProgress)
+                LoadingScreenView(onContinue: finishInitialStartupLoadingIfNeeded)
                     .transition(.opacity)
                     .ignoresSafeArea()
                     .zIndex(10)
@@ -194,54 +159,38 @@ struct TabContainerView: View {
             finishInitialStartupLoadingIfNeeded()
         }
         .onAppear {
-            // Handle case where auth state is already restored before this view appears
+            lockManager.onSignOut = {
+                lockManager.isLocked = false
+                lockManager.showingPasscodeEntry = false
+                lockManager.passcodeEntry = ""
+                authService.signOut()
+            }
+            // Auth state can already be restored before this view appears.
             if authService.isSignedIn, let uid = authService.currentUserID {
                 completeSignIn(uid: uid)
+            } else if authService.isGuestMode {
+                startGuestSession()
             }
-            documentManager.importSharedInboxIfNeeded()
-            let persistedModelReady = UserDefaults.standard.bool(forKey: "modelReady")
-            let downloadDeclined = UserDefaults.standard.bool(forKey: "modelDownloadDeclined")
-            if modelReady != persistedModelReady {
-                modelReady = persistedModelReady
-            }
-            if persistedModelReady || downloadDeclined {
+            let defaults = UserDefaults.standard
+            if defaults.bool(forKey: AppConstants.UserDefaultsKeys.modelInstalled)
+                || defaults.bool(forKey: "modelDownloadDeclined") {
                 finishInitialStartupLoadingIfNeeded()
-            } else {
-                startInitialStartupLoadingIfNeeded()
             }
             applyUserInterfaceStyle()
-            if modelReady {
-                // Keywords/tags queue first so they're available when summary prompts build lazily
-                summaryCoordinator.generateMissingTagsIfNeeded()
-                summaryCoordinator.generateMissingKeywordsIfNeeded()
-            }
-            summaryCoordinator.autoSummarizeOnAppear()
+            summaryCoordinator.catchUp()
         }
         .onChange(of: modelReady) { ready in
-            if ready {
-                summaryCoordinator.generateMissingTagsIfNeeded()
-                summaryCoordinator.generateMissingKeywordsIfNeeded()
-                finishInitialStartupLoadingIfNeeded()
-            } else {
-                startInitialStartupLoadingIfNeeded()
-            }
+            guard ready else { return }
+            summaryCoordinator.catchUp()
+            finishInitialStartupLoadingIfNeeded()
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ModelReadyStatus"))) { notification in
-            guard let ready = notification.userInfo?["ready"] as? Bool else { return }
-            if modelReady != ready {
-                modelReady = ready
-            }
-            if ready {
-                summaryCoordinator.generateMissingTagsIfNeeded()
-                summaryCoordinator.generateMissingKeywordsIfNeeded()
-                finishInitialStartupLoadingIfNeeded()
-            } else {
-                startInitialStartupLoadingIfNeeded()
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ModelDownloadProgress"))) { notification in
-            guard let progress = notification.userInfo?["progress"] as? Double else { return }
-            modelDownloadProgress = progress
+        .alert("Insight", isPresented: Binding(
+            get: { documentManager.storageErrorMessage != nil },
+            set: { if !$0 { documentManager.storageErrorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(documentManager.storageErrorMessage ?? "")
         }
         .onChange(of: appThemeRaw) { _ in
             applyUserInterfaceStyle()
@@ -255,6 +204,7 @@ struct TabContainerView: View {
                     completeSignIn(uid: uid)
                 }
             } else if !authService.isGuestMode {
+                closeOpenDocuments()
                 documentManager.clearForSignOut()
                 lockManager.configure(userID: "")
                 hasCompletedOnboarding = false
@@ -282,9 +232,9 @@ struct TabContainerView: View {
         }
         .onChange(of: authService.isGuestMode) { isGuest in
             if isGuest {
-                documentManager.configureForUser("guest")
-                lockManager.configure(userID: "")
+                startGuestSession()
             } else if !authService.isSignedIn {
+                closeOpenDocuments()
                 documentManager.clearForSignOut()
             }
         }
@@ -301,15 +251,10 @@ struct TabContainerView: View {
                 .environmentObject(lockManager)
         }
         .task { await AgeSignal.refresh() }
-        .onChange(of: scenePhase) { phase in
-            if phase == .background {
-                lockManager.lastBackgroundDate = Date()
-            } else if phase == .active {
-                documentManager.importSharedInboxIfNeeded()
-                guard !isInitialStartupLoadingVisible else { return }
-                guard hasCompletedOnboarding else { return }
-                lockManager.lockIfNeeded(force: false)
-            }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            documentManager.retryLoadIfUnavailable()
+            documentManager.importSharedInboxIfNeeded()
+            summaryCoordinator.catchUp()
         }
         .onReceive(NotificationCenter.default.publisher(for: .globalOperationLoading)) { notification in
             guard let isActive = notification.userInfo?["isActive"] as? Bool else { return }
@@ -368,6 +313,7 @@ struct TabContainerView: View {
 
                     Tab(value: AppTab.chat) {
                         NativeChatView()
+                            .id(documentManager.sessionId)
                             .environmentObject(documentManager)
                     } label: {
                         Label("Chat", systemImage: "bubble.left")
@@ -414,7 +360,7 @@ struct TabContainerView: View {
                 }
                 .tint(Color("Primary"))
                 .accentColor(Color("Primary"))
-                .modifier(TabBarBackgroundModifier())
+                .legacyTransparentTabBar()
             } else {
                 TabView(selection: $selectedTab) {
                     HomeDashboardView(
@@ -433,6 +379,7 @@ struct TabContainerView: View {
                     .tag(AppTab.home)
 
                     NativeChatView()
+                        .id(documentManager.sessionId)
                         .environmentObject(documentManager)
                         .tabItem {
                             Image(systemName: "bubble.left")
@@ -484,7 +431,7 @@ struct TabContainerView: View {
                 }
                 .tint(Color("Primary"))
                 .accentColor(Color("Primary"))
-                .modifier(TabBarBackgroundModifier())
+                .legacyTransparentTabBar()
             }
         }
         .onChange(of: selectedTab) { newValue in
@@ -517,23 +464,21 @@ struct TabContainerView: View {
 
     // MARK: - Startup Loading
 
-    private func startInitialStartupLoadingIfNeeded() {
-        guard !hasPassedStartupGate else { return }
-        if !isInitialStartupLoadingVisible {
-            withAnimation(.easeIn(duration: 0.15)) {
-                isInitialStartupLoadingVisible = true
-            }
-        }
-        startStartupLoadingReadyPoll()
-    }
-
     private func finishInitialStartupLoadingIfNeeded() {
         guard !hasPassedStartupGate else { return }
         hasPassedStartupGate = true
-        startupLoadingReadyPollToken += 1
+        // Cover the documents before the launch screen fades, then ask for Face ID.
+        let needsLock = hasCompletedOnboarding || authService.isGuestMode
+        if needsLock {
+            lockManager.coverIfNeeded()
+            hasCheckedLaunchLock = lockManager.isLocked
+        }
 
         withAnimation(.easeOut(duration: 0.2)) {
             isInitialStartupLoadingVisible = false
+        }
+        lockManager.locksOnReturn = {
+            UserDefaults.standard.bool(forKey: "hasCompletedOnboarding") || AuthService.shared.isGuestMode
         }
 
         // Wait for the loading screen animation to finish before triggering the
@@ -543,50 +488,38 @@ struct TabContainerView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             // Don't trigger lock while the onboarding flow is still active —
             // the user may have just authenticated Face ID to enable it.
-            guard self.hasCompletedOnboarding else { return }
-            self.lockManager.lockIfNeeded(force: true)
-        }
-    }
-
-    private func startStartupLoadingReadyPoll() {
-        startupLoadingReadyPollToken += 1
-        let token = startupLoadingReadyPollToken
-
-        Task {
-            while true {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                await MainActor.run {
-                    guard startupLoadingReadyPollToken == token else { return }
-                    guard !hasPassedStartupGate else { return }
-                    guard isInitialStartupLoadingVisible else { return }
-                    let persistedModelReady = UserDefaults.standard.bool(forKey: "modelReady")
-                    let downloadDeclined = UserDefaults.standard.bool(forKey: "modelDownloadDeclined")
-                    if persistedModelReady {
-                        if !modelReady {
-                            modelReady = true
-                        }
-                        finishInitialStartupLoadingIfNeeded()
-                    } else if downloadDeclined {
-                        finishInitialStartupLoadingIfNeeded()
-                    }
-                }
-
-                let shouldContinue = await MainActor.run {
-                    startupLoadingReadyPollToken == token &&
-                    !hasPassedStartupGate &&
-                    isInitialStartupLoadingVisible
-                }
-                if !shouldContinue { break }
-            }
+            guard needsLock else { return }
+            self.lockManager.promptForUnlock()
         }
     }
 
     // MARK: - Operation Loading
 
     private func completeSignIn(uid: String) {
-        documentManager.configureForUser(uid)
+        // Still true from the last launch means the session was restored, not just signed in to.
+        let isRestoredSession = hasCompletedOnboarding
         lockManager.configure(userID: uid)
+        if isRestoredSession && hasPassedStartupGate && !hasCheckedLaunchLock {
+            hasCheckedLaunchLock = true
+            lockManager.lockNow()
+        }
+        documentManager.configureForUser(uid)
         hasCompletedOnboarding = UserDefaults.standard.bool(forKey: "hasCompletedOnboarding_\(uid)")
+        summaryCoordinator.catchUp()
+    }
+
+    /// Guests keep their passcode, so signing out and back in as a guest is no way around it.
+    private func startGuestSession() {
+        lockManager.configure(userID: "")
+        if hasPassedStartupGate { lockManager.lockNow() }
+        documentManager.configureForUser(DocumentManager.guestUserID)
+        summaryCoordinator.catchUp()
+    }
+
+    private func closeOpenDocuments() {
+        previewItem = nil
+        summaryDocument = nil
+        summaryCoordinator.clearQueue()
     }
 
     private func updateOperationLoadingVisibility() {

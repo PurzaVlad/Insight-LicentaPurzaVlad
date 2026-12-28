@@ -11,7 +11,9 @@ final class AuthService: ObservableObject {
     @Published var currentUserEmail: String? = nil
     /// True after the first Firebase auth state callback fires (persisted user restored or confirmed absent)
     @Published var authStateLoaded: Bool = false
-    @Published var isGuestMode: Bool = false
+    @Published var isGuestMode: Bool = UserDefaults.standard.bool(forKey: "isGuestMode") {
+        didSet { UserDefaults.standard.set(isGuestMode, forKey: "isGuestMode") }
+    }
     /// Set to true when a guest signs in/up, so TabContainerView can offer a data-transfer dialog.
     @Published var pendingGuestTransfer: Bool = false
 
@@ -38,27 +40,48 @@ final class AuthService: ObservableObject {
         Auth.auth().currentUser?.uid
     }
 
-    func signIn(email: String, password: String) async throws {
+    /// The auth listener fires during `operation`, so the flag has to be up before it starts.
+    private func offeringGuestTransfer(_ operation: () async throws -> Void) async throws {
         if isGuestMode { pendingGuestTransfer = true }
-        try await Auth.auth().signIn(withEmail: email, password: password)
+        do {
+            try await operation()
+        } catch {
+            pendingGuestTransfer = false
+            throw error
+        }
+    }
+
+    func signIn(email: String, password: String) async throws {
+        try await offeringGuestTransfer {
+            try await Auth.auth().signIn(withEmail: email, password: password)
+        }
     }
 
     func signUp(email: String, password: String) async throws {
-        if isGuestMode { pendingGuestTransfer = true }
-        try await Auth.auth().createUser(withEmail: email, password: password)
+        try await offeringGuestTransfer {
+            try await Auth.auth().createUser(withEmail: email, password: password)
+        }
+    }
+
+    func sendPasswordReset(email: String) async throws {
+        try await Auth.auth().sendPasswordReset(withEmail: email)
     }
 
     func signInWithGoogle(presenting viewController: UIViewController) async throws {
-        if isGuestMode { pendingGuestTransfer = true }
+        try await offeringGuestTransfer {
+            try await Auth.auth().signIn(with: try await self.googleCredential(presenting: viewController))
+        }
+    }
+
+    private func googleCredential(presenting viewController: UIViewController) async throws -> AuthCredential {
         let result = try await GIDSignIn.sharedInstance.signIn(withPresenting: viewController)
         guard let idToken = result.user.idToken?.tokenString else {
             throw AuthServiceError.missingGoogleToken
         }
-        let credential = GoogleAuthProvider.credential(
+        return GoogleAuthProvider.credential(
             withIDToken: idToken,
             accessToken: result.user.accessToken.tokenString
         )
-        try await Auth.auth().signIn(with: credential)
     }
 
     // MARK: - Sign in with Apple
@@ -67,12 +90,16 @@ final class AuthService: ObservableObject {
     private var appleSignInCoordinator: AppleSignInCoordinator?
 
     func signInWithApple(presenting anchor: ASPresentationAnchor) async throws {
-        if isGuestMode { pendingGuestTransfer = true }
+        try await offeringGuestTransfer {
+            try await Auth.auth().signIn(with: try await self.appleAuthorization(presenting: anchor).credential)
+        }
+    }
+
+    private func appleAuthorization(presenting anchor: ASPresentationAnchor) async throws -> AppleAuthorization {
         let coordinator = AppleSignInCoordinator()
         appleSignInCoordinator = coordinator
         defer { appleSignInCoordinator = nil }
-        let credential = try await coordinator.signIn(anchor: anchor)
-        try await Auth.auth().signIn(with: credential)
+        return try await coordinator.signIn(anchor: anchor)
     }
 
     func signOut() {
@@ -100,11 +127,61 @@ final class AuthService: ObservableObject {
         isGuestMode = false
     }
 
-    func deleteAccount() async throws {
+    var needsPasswordToDeleteAccount: Bool {
+        Auth.auth().currentUser?.providerData.first?.providerID == EmailAuthProvider.id
+    }
+
+    /// Firebase only deletes accounts right after a sign-in, so this confirms who is asking first.
+    /// Apple also requires the app's access to be revoked.
+    @MainActor
+    func deleteAccount(password: String, window: UIWindow) async throws {
         guard let user = Auth.auth().currentUser else {
             throw AuthServiceError.notSignedIn
         }
-        try await user.delete()
+        switch user.providerData.first?.providerID {
+        case "apple.com":
+            let authorization = try await appleAuthorization(presenting: window)
+            try await user.reauthenticate(with: authorization.credential)
+            if let code = authorization.code {
+                try await Auth.auth().revokeToken(withAuthorizationCode: code)
+            }
+        case "google.com":
+            guard let controller = window.topViewController else { throw AuthServiceError.notSignedIn }
+            try await user.reauthenticate(with: try await googleCredential(presenting: controller))
+        default:
+            let credential = EmailAuthProvider.credential(withEmail: user.email ?? "", password: password)
+            try await user.reauthenticate(with: credential)
+        }
+        if await deleteServerRecords(of: user) {
+            // The server removed the account as well; only the local session is left.
+            try Auth.auth().signOut()
+            return
+        }
+        do {
+            try await user.delete()
+        } catch let error as NSError where error.domain == AuthErrorDomain
+            && [AuthErrorCode.userNotFound.rawValue, AuthErrorCode.userTokenExpired.rawValue].contains(error.code) {
+            try Auth.auth().signOut()
+        }
+    }
+
+    /// The conversion server keeps a monthly counter and the consent for outside services per account.
+    /// Returns true when it confirms that those and the account itself are gone.
+    private func deleteServerRecords(of user: User) async -> Bool {
+        do {
+            let token = try await user.getIDToken(forcingRefresh: true)
+            var request = URLRequest(url: try ConversionConfig.load().baseURL.appendingPathComponent("user"))
+            request.httpMethod = "DELETE"
+            request.timeoutInterval = 30
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            let (_, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status != 200 { AppLogger.general.error("Server records not fully deleted: HTTP \(status)") }
+            return status == 200
+        } catch {
+            AppLogger.general.error("Server records not deleted: \(error.localizedDescription)")
+            return false
+        }
     }
 
     func getIDToken() async throws -> String {
@@ -161,17 +238,32 @@ enum AuthServiceError: LocalizedError {
     }
 }
 
+extension UIWindow {
+    /// The controller on top of any sheets, which is the only one that can present.
+    var topViewController: UIViewController? {
+        var top = rootViewController
+        while let next = top?.presentedViewController { top = next }
+        return top
+    }
+}
+
 // MARK: - Apple Sign-In coordinator
+
+private struct AppleAuthorization {
+    let credential: OAuthCredential
+    /// Needed to revoke access when the account is deleted.
+    let code: String?
+}
 
 private final class AppleSignInCoordinator: NSObject,
     ASAuthorizationControllerDelegate,
     ASAuthorizationControllerPresentationContextProviding
 {
-    private var continuation: CheckedContinuation<OAuthCredential, Error>?
+    private var continuation: CheckedContinuation<AppleAuthorization, Error>?
     private var currentNonce: String?
     private weak var anchor: ASPresentationAnchor?
 
-    func signIn(anchor: ASPresentationAnchor) async throws -> OAuthCredential {
+    func signIn(anchor: ASPresentationAnchor) async throws -> AppleAuthorization {
         self.anchor = anchor
         let nonce = randomNonceString()
         currentNonce = nonce
@@ -207,7 +299,8 @@ private final class AppleSignInCoordinator: NSObject,
             rawNonce: nonce,
             fullName: appleIDCredential.fullName
         )
-        continuation?.resume(returning: credential)
+        let code = appleIDCredential.authorizationCode.flatMap { String(data: $0, encoding: .utf8) }
+        continuation?.resume(returning: AppleAuthorization(credential: credential, code: code))
         continuation = nil
     }
 

@@ -18,19 +18,20 @@ struct ConversationHistorySheet: View {
                     VStack(spacing: 12) {
                         Image(systemName: "clock.arrow.counterclockwise")
                             .font(.system(size: 40))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                         Text("No past conversations")
                             .font(.headline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                         Text("Start a conversation in the Chat tab and it will appear here.")
                             .font(.subheadline)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(Color(.tertiaryLabel))
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 32)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List {
+                        Section {
                         ForEach(sorted) { conversation in
                             Button {
                                 onSelect(conversation)
@@ -42,7 +43,7 @@ struct ConversationHistorySheet: View {
                                         .lineLimit(2)
                                     Text(relativeDate(conversation.updatedAt))
                                         .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(Color.secondary)
                                 }
                                 .padding(.vertical, 2)
                             }
@@ -53,6 +54,9 @@ struct ConversationHistorySheet: View {
                                     Label("Delete", systemImage: "trash")
                                 }
                             }
+                        }
+                        } footer: {
+                            Text("Conversations are deleted 7 days after the last message.")
                         }
                     }
                     .listStyle(.insetGrouped)

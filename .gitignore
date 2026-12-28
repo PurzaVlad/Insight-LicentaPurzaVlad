@@ -74,3 +74,6 @@ assets/
 !.yarn/versions
 
 .zshrc
+
+# The app icon is needed to build
+!ios/IdentityIcon.icon/Assets/

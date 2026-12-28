@@ -93,7 +93,7 @@ struct ZipExportView: View {
                             createZip(named: zipName)
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .primaryActionStyle()
                     .tint(Color("Primary"))
                     .disabled(!canCreateZip)
                 }

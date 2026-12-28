@@ -115,7 +115,7 @@ class FileStorageService {
 
         let imageFiles = files
             .filter { $0.lastPathComponent.hasPrefix("image_") && $0.pathExtension == "dat" }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .sorted { $0.lastPathComponent.compare($1.lastPathComponent, options: .numeric) == .orderedAscending }
 
         guard !imageFiles.isEmpty else { return nil }
 
@@ -174,6 +174,21 @@ class FileStorageService {
         if let data = loadPdfData(for: documentId) { return data }
         if let images = loadImageData(for: documentId), let first = images.first { return first }
         return nil
+    }
+
+    /// The files kept for a document, without loading them.
+    func storedFiles(for documentId: UUID) throws -> (images: [URL], pdf: URL?, original: URL?) {
+        let dir = documentDirectoryURL(for: documentId)
+        guard fileManager.fileExists(atPath: dir.path) else { return ([], nil, nil) }
+        let files = try fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        let images = files
+            .filter { $0.lastPathComponent.hasPrefix("image_") && $0.pathExtension == "dat" }
+            .sorted { $0.lastPathComponent.compare($1.lastPathComponent, options: .numeric) == .orderedAscending }
+        return (
+            images,
+            files.first { $0.lastPathComponent == "pdf.dat" },
+            files.first { $0.lastPathComponent == "original.dat" }
+        )
     }
 
     // MARK: - Delete

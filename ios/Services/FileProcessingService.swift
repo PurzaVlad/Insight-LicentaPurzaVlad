@@ -46,20 +46,15 @@ class FileProcessingService {
         // Extract content based on file type
         switch fileExtension {
         case "pdf":
-            content = extractTextFromPDF(url: url)
-            // Detect scanned PDF: PDFKit returned almost no text → fall back to Vision OCR
-            if content.trimmingCharacters(in: .whitespacesAndNewlines).count < 200 {
-                let result = await extractTextFromPresentationViaOCR(url: url)
-                if !result.text.isEmpty {
-                    content = result.text
-                    ocrPages = result.pages
-                }
-            }
+            (content, ocrPages) = extractTextFromPDF(url: url)
             documentType = .pdf
-        case "txt", "rtf":
+        case "rtf":
+            content = extractTextFromRTF(url: url)
+            documentType = .text
+        case "txt":
             content = extractTextFromTXT(url: url)
             documentType = .text
-        case "jpg", "jpeg", "png", "heic":
+        case "jpg", "jpeg", "png", "heic", "gif":
             let result = await extractTextFromPresentationViaOCR(url: url)
             content = result.text.isEmpty ? "No text found in image." : result.text
             ocrPages = result.pages
@@ -96,7 +91,10 @@ class FileProcessingService {
             content = await extractTextFromSpreadsheetViaOCR(url: url)
             documentType = .xls
         case "xlsx":
-            content = await extractTextFromSpreadsheetViaOCR(url: url)
+            content = extractTextFromXLSXArchive(url: url)
+            if content.isEmpty {
+                content = await extractTextFromSpreadsheetViaOCR(url: url)
+            }
             documentType = .xlsx
         default:
             throw FileProcessingError.unsupportedFormat(fileExtension)
@@ -150,28 +148,72 @@ class FileProcessingService {
 
     // MARK: - Text Extraction Methods
 
-    private func extractTextFromPDF(url: URL) -> String {
-        guard let pdfDocument = PDFDocument(url: url) else {
-            return "Could not read PDF file"
+    /// Pages with less text than this are treated as scans and go through OCR.
+    private static let minPageTextLength = 20
+    /// OCR takes about a second per page, so very long scans stop here.
+    private static let maxOCRPagesPerPDF = 60
+
+    /// Uses the PDF's own text where there is any and OCR for the pages that are only images.
+    private func extractTextFromPDF(url: URL) -> (text: String, pages: [OCRPage]?) {
+        guard let pdf = PDFDocument(url: url) else {
+            return ("Could not read PDF file", nil)
+        }
+        if pdf.isLocked {
+            return ("This PDF is password-protected, so its text can't be read.", nil)
         }
 
-        var text = ""
-        for pageIndex in 0..<pdfDocument.pageCount {
-            if let page = pdfDocument.page(at: pageIndex) {
-                text += page.string ?? ""
-                text += "\n\n"
+        var pages: [OCRPage] = []
+        var ocrCount = 0
+        var length = 0
+        for index in 0..<pdf.pageCount where length < maxOCRChars {
+            autoreleasepool {
+                guard let page = pdf.page(at: index) else { return }
+                let text = OfficeTextExtractor.tidy(page.string ?? "")
+                if text.count >= Self.minPageTextLength || ocrCount >= Self.maxOCRPagesPerPDF {
+                    length += text.count
+                    guard !text.isEmpty else { return }
+                    let bounds = OCRBoundingBox(x: 0, y: 0, width: 1, height: 1)
+                    let block = OCRBlock(text: text, confidence: 1.0, bbox: bounds, order: 0)
+                    pages.append(OCRPage(pageIndex: index, blocks: [block]))
+                } else if let image = ocrService.renderPDFPageForOCR(page) {
+                    ocrCount += 1
+                    let result = ocrService.performOCR(on: image, pageIndex: index)
+                    guard !result.page.blocks.isEmpty else { return }
+                    length += result.text.count
+                    pages.append(result.page)
+                }
             }
         }
 
-        return text.isEmpty ? "No text found in PDF" : text
+        AppLogger.fileProcessing.info("PDF: \(pdf.pageCount) pages, \(ocrCount) through OCR")
+        guard !pages.isEmpty else { return ("No text found in PDF", nil) }
+        return (ocrService.buildStructuredText(from: pages, includePageLabels: false), pages)
     }
 
     private func extractTextFromTXT(url: URL) -> String {
         do {
-            let content = try String(contentsOf: url, encoding: .utf8)
-            return content
+            let data = try Data(contentsOf: url)
+            if let text = String(data: data, encoding: .utf8) { return text }
+            // Not UTF-8: let Foundation work out the encoding (UTF-16, Windows-1252, ...).
+            var text: NSString?
+            NSString.stringEncoding(for: data, encodingOptions: nil, convertedString: &text, usedLossyConversion: nil)
+            return text as String? ?? "Could not read text file"
         } catch {
             return "Could not read text file: \(error.localizedDescription)"
+        }
+    }
+
+    private func extractTextFromRTF(url: URL) -> String {
+        do {
+            let text = try NSAttributedString(
+                url: url,
+                options: [.documentType: NSAttributedString.DocumentType.rtf],
+                documentAttributes: nil
+            )
+            return OfficeTextExtractor.tidy(text.string)
+        } catch {
+            AppLogger.fileProcessing.error("RTF extraction failed: \(error.localizedDescription)")
+            return extractTextFromTXT(url: url)
         }
     }
 
@@ -182,10 +224,9 @@ class FileProcessingService {
         // Preferred: Parse DOCX XML and extract <w:t> text nodes
         if ext == "docx" {
             let parsed = extractTextFromDOCXArchive(url: url)
-            let cleaned = formatExtractedText(parsed)
-            if !cleaned.isEmpty && !looksLikeXML(cleaned) {
-                AppLogger.fileProcessing.info("Using DOCX parsed text (\(cleaned.count) chars)")
-                return cleaned
+            if !parsed.isEmpty {
+                AppLogger.fileProcessing.info("Using DOCX parsed text (\(parsed.count) chars)")
+                return parsed
             }
         }
 
@@ -219,165 +260,67 @@ class FileProcessingService {
         return total
     }
 
-    private func extractTextFromDOCXArchive(url: URL) -> String {
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("docx_extract_\(UUID().uuidString)", isDirectory: true)
-        do { try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true) } catch {
-            AppLogger.fileProcessing.error("Failed to create temp directory for DOCX extraction")
-            return ""
+    /// Unzips an Office file into a temporary directory. The caller deletes it.
+    private func unzipOfficeFile(_ url: URL) -> URL? {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("office_extract_\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            AppLogger.fileProcessing.error("Failed to create temp directory: \(error.localizedDescription)")
+            return nil
         }
 
         var unzipError: NSError?
-        let ok = SSZipArchive.unzipFile(atPath: url.path,
-                                       toDestination: tempDir.path,
-                                       preserveAttributes: false,
-                                       overwrite: true,
-                                       password: nil,
-                                       error: &unzipError,
-                                       delegate: nil)
-        if !ok {
-            if let unzipError = unzipError {
-                AppLogger.fileProcessing.error("DOCX unzip failed: \(unzipError.localizedDescription)")
-            }
-            cleanupTempDir(tempDir)
-            return ""
+        let unzipped = SSZipArchive.unzipFile(
+            atPath: url.path,
+            toDestination: directory.path,
+            preserveAttributes: false,
+            overwrite: true,
+            password: nil,
+            error: &unzipError,
+            delegate: nil
+        )
+        guard unzipped, extractedDirectorySize(at: directory) <= Self.maxExtractedBytes else {
+            AppLogger.fileProcessing.error("Office file rejected: \(unzipError?.localizedDescription ?? "too large")")
+            cleanupTempDir(directory)
+            return nil
         }
+        return directory
+    }
 
-        guard extractedDirectorySize(at: tempDir) <= FileProcessingService.maxExtractedBytes else {
-            AppLogger.fileProcessing.warning("DOCX rejected: extracted size exceeds \(FileProcessingService.maxExtractedBytes) bytes")
-            cleanupTempDir(tempDir)
-            return ""
-        }
-
-        let docXML = tempDir.appendingPathComponent("word/document.xml")
-        let xmlData: Data
-        do {
-            xmlData = try Data(contentsOf: docXML)
-        } catch {
-            AppLogger.fileProcessing.error("DOCX document.xml missing or unreadable: \(error.localizedDescription)")
-            cleanupTempDir(tempDir)
-            return ""
-        }
-        guard let xml = String(data: xmlData, encoding: .utf8) else {
-            AppLogger.fileProcessing.error("DOCX document.xml not valid UTF-8")
-            cleanupTempDir(tempDir)
-            return ""
-        }
-
-        var body = ""
-        do {
-            let re = try NSRegularExpression(pattern: "<w:t[^>]*>(.*?)</w:t>", options: [.dotMatchesLineSeparators])
-            let ns = xml as NSString
-            let matches = re.matches(in: xml, range: NSRange(location: 0, length: ns.length))
-            for m in matches {
-                if m.numberOfRanges >= 2 {
-                    let t = ns.substring(with: m.range(at: 1))
-                        .replacingOccurrences(of: "&amp;", with: "&")
-                        .replacingOccurrences(of: "&lt;", with: "<")
-                        .replacingOccurrences(of: "&gt;", with: ">")
-                        .replacingOccurrences(of: "&quot;", with: "\"")
-                        .replacingOccurrences(of: "&apos;", with: "'")
-                    body += t
-                }
-            }
-        } catch {
-            AppLogger.fileProcessing.error("DOCX regex extraction failed: \(error.localizedDescription)")
-        }
-
-        if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let cleaned = extractTextFromXMLContent(xml)
-            if !cleaned.isEmpty { body = cleaned }
-        }
-
-        cleanupTempDir(tempDir)
-        return formatExtractedText(body)
+    private func extractTextFromDOCXArchive(url: URL) -> String {
+        guard let directory = unzipOfficeFile(url) else { return "" }
+        defer { cleanupTempDir(directory) }
+        // Contracts and studies often keep conditions in footnotes.
+        return ["word/document.xml", "word/footnotes.xml"]
+            .compactMap { try? Data(contentsOf: directory.appendingPathComponent($0)) }
+            .map(OfficeTextExtractor.wordText)
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
     }
 
     private func extractTextFromPPTXArchive(url: URL) -> String {
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("pptx_extract_\(UUID().uuidString)", isDirectory: true)
-        do { try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true) } catch {
-            return ""
-        }
-
-        var unzipError: NSError?
-        let ok = SSZipArchive.unzipFile(atPath: url.path,
-                                       toDestination: tempDir.path,
-                                       preserveAttributes: false,
-                                       overwrite: true,
-                                       password: nil,
-                                       error: &unzipError,
-                                       delegate: nil)
-        if !ok {
-            cleanupTempDir(tempDir)
-            return ""
-        }
-
-        guard extractedDirectorySize(at: tempDir) <= FileProcessingService.maxExtractedBytes else {
-            AppLogger.fileProcessing.warning("PPTX rejected: extracted size exceeds \(FileProcessingService.maxExtractedBytes) bytes")
-            cleanupTempDir(tempDir)
-            return ""
-        }
-
-        let slidesDir = tempDir.appendingPathComponent("ppt/slides", isDirectory: true)
-        let fm = FileManager.default
-        let files: [URL]
+        guard let directory = unzipOfficeFile(url) else { return "" }
+        defer { cleanupTempDir(directory) }
         do {
-            files = try fm.contentsOfDirectory(at: slidesDir, includingPropertiesForKeys: nil)
+            let slides = try FileManager.default
+                .contentsOfDirectory(at: directory.appendingPathComponent("ppt/slides"), includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension.lowercased() == "xml" }
+            return try OfficeTextExtractor.naturallySorted(slides)
+                .map { OfficeTextExtractor.slideText(try Data(contentsOf: $0)) }
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n\n")
         } catch {
-            AppLogger.fileProcessing.error("PPTX slides directory listing failed: \(error.localizedDescription)")
-            cleanupTempDir(tempDir)
+            AppLogger.fileProcessing.error("PPTX extraction failed: \(error.localizedDescription)")
             return ""
         }
+    }
 
-        let slideFiles = files
-            .filter { $0.lastPathComponent.lowercased().hasPrefix("slide") && $0.pathExtension.lowercased() == "xml" }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
-
-        if slideFiles.isEmpty {
-            cleanupTempDir(tempDir)
-            return ""
-        }
-
-        var collected: [String] = []
-        for slideURL in slideFiles {
-            let xmlData: Data
-            do {
-                xmlData = try Data(contentsOf: slideURL)
-            } catch {
-                AppLogger.fileProcessing.warning("Failed to read PPTX slide \(slideURL.lastPathComponent): \(error.localizedDescription)")
-                continue
-            }
-            guard let xml = String(data: xmlData, encoding: .utf8) else { continue }
-
-            var body = ""
-            do {
-                let re = try NSRegularExpression(pattern: "<a:t[^>]*>(.*?)</a:t>", options: [.dotMatchesLineSeparators])
-                let ns = xml as NSString
-                let matches = re.matches(in: xml, range: NSRange(location: 0, length: ns.length))
-                for m in matches {
-                    if m.numberOfRanges >= 2 {
-                        let t = ns.substring(with: m.range(at: 1))
-                            .replacingOccurrences(of: "&amp;", with: "&")
-                            .replacingOccurrences(of: "&lt;", with: "<")
-                            .replacingOccurrences(of: "&gt;", with: ">")
-                            .replacingOccurrences(of: "&quot;", with: "\"")
-                            .replacingOccurrences(of: "&apos;", with: "'")
-                        body += t + " "
-                    }
-                }
-            } catch {
-                AppLogger.fileProcessing.error("PPTX slide regex failed: \(error.localizedDescription)")
-            }
-
-            let cleaned = formatExtractedText(body)
-            if !cleaned.isEmpty {
-                collected.append(cleaned)
-            }
-        }
-
-        cleanupTempDir(tempDir)
-        return collected.joined(separator: "\n\n")
+    private func extractTextFromXLSXArchive(url: URL) -> String {
+        guard let directory = unzipOfficeFile(url) else { return "" }
+        defer { cleanupTempDir(directory) }
+        return OfficeTextExtractor.workbookText(directory: directory, maxChars: maxOCRChars)
     }
 
     private func extractTextFromJSON(url: URL) -> String {
@@ -431,7 +374,7 @@ class FileProcessingService {
         if let img = await generateThumbnail(url: url) {
             let result = ocrService.performOCR(on: img, pageIndex: 0)
             if !result.text.isEmpty && !result.text.contains("OCR failed") {
-                return (formatExtractedText(result.text), [result.page])
+                return (ocrService.buildStructuredText(from: [result.page], includePageLabels: false), [result.page])
             }
         }
         return ("", nil)
@@ -456,50 +399,6 @@ class FileProcessingService {
 
     // MARK: - Helper Methods
 
-    private func extractTextFromXMLContent(_ xmlContent: String) -> String {
-        var extractedText = ""
-
-        let patterns = [
-            "<w:t[^>]*>([^<]+)</w:t>",
-            "<text[^>]*>([^<]+)</text>",
-            ">([A-Za-z][^<]{10,})<",
-            "([A-Za-z][A-Za-z0-9\\s.,!?;:()\\[\\]\"'-]{20,})"
-        ]
-
-        for pattern in patterns {
-            do {
-                let regex = try NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators])
-                let matches = regex.matches(in: xmlContent, options: [], range: NSRange(xmlContent.startIndex..., in: xmlContent))
-
-                for match in matches {
-                    if match.numberOfRanges > 1 {
-                        let range = match.range(at: 1)
-                        if let swiftRange = Range(range, in: xmlContent) {
-                            let matchedText = String(xmlContent[swiftRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-
-                            if !matchedText.isEmpty &&
-                               !matchedText.contains("<?xml") &&
-                               !matchedText.contains("PK!") &&
-                               !matchedText.contains("<") &&
-                               !matchedText.contains("xmlns") &&
-                               matchedText.count > 10 {
-                                extractedText += matchedText + " "
-                            }
-                        }
-                    }
-                }
-
-                if extractedText.count > 100 {
-                    break
-                }
-            } catch {
-                continue
-            }
-        }
-
-        return extractedText.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     private func formatExtractedText(_ text: String) -> String {
         var result = text
         result = result.replacingOccurrences(of: "[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]", with: "", options: .regularExpression)
@@ -512,16 +411,6 @@ class FileProcessingService {
         result = result.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
         result = result.trimmingCharacters(in: .whitespacesAndNewlines)
         return result
-    }
-
-    private func looksLikeXML(_ s: String) -> Bool {
-        if s.contains("<?xml") { return true }
-        if s.contains("<w:") || s.contains("</w:") || s.contains("<w:t") { return true }
-        if s.contains("xmlns") { return true }
-        if s.contains("PK!") { return true }
-        let ltCount = s.filter { $0 == "<" }.count
-        let gtCount = s.filter { $0 == ">" }.count
-        return ltCount > 5 && gtCount > 5
     }
 
     private func shouldAutoOCR(for type: Document.DocumentType) -> Bool {

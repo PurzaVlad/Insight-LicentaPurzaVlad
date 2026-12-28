@@ -53,7 +53,7 @@ struct CropPDFView: View {
             } else {
                 if allowsPicker {
                     Button("Choose PDF") { showingPicker = true }
-                        .buttonStyle(.borderedProminent)
+                        .primaryActionStyle()
                         .tint(Color("Primary"))
                         .padding()
                 } else {
@@ -73,8 +73,9 @@ struct CropPDFView: View {
                     } label: {
                         Image(systemName: "checkmark")
                             .fontWeight(.bold)
+                            .accessibilityLabel("Apply crop")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .primaryActionStyle()
                     .tint(Color("Primary"))
                 }
             } else {
@@ -82,7 +83,7 @@ struct CropPDFView: View {
                     Button(isSaving ? "Cropping..." : "Save") {
                         saveCroppedPDF()
                     }
-                    .buttonStyle(.borderedProminent)
+                    .primaryActionStyle()
                     .tint(Color("Primary"))
                     .disabled(selectedDocument == nil || workingPDF == nil || isSaving)
                 }
@@ -140,11 +141,16 @@ struct CropPDFView: View {
                     .font(.title3)
             }
             .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
             .tint(Color("Primary"))
+            .accessibilityLabel("Crop page")
         }
-        .padding(.horizontal)
-        .padding(.vertical, 12)
-        .background(.regularMaterial)
+        .padding(.leading, 20)
+        .padding(.trailing, 10)
+        .padding(.vertical, 10)
+        .floatingPanel(cornerRadius: 30)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
     }
 
     private func enterCropMode() {
@@ -666,12 +672,14 @@ struct RotatePDFView: View {
                                 rotatePage(at: idx, delta: -90)
                             } label: {
                                 Image(systemName: "rotate.left")
+                                    .accessibilityLabel("Rotate left")
                             }
                             .buttonStyle(BorderlessButtonStyle())
                             Button {
                                 rotatePage(at: idx, delta: 90)
                             } label: {
                                 Image(systemName: "rotate.right")
+                                    .accessibilityLabel("Rotate right")
                             }
                             .buttonStyle(BorderlessButtonStyle())
                         }
@@ -689,7 +697,7 @@ struct RotatePDFView: View {
                 Button(isSaving ? "Rotating..." : "Rotate") {
                     saveRotations()
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryActionStyle()
                 .tint(Color("Primary"))
                 .disabled(selectedDocument == nil || pageItems.isEmpty || isSaving)
             }

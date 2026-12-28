@@ -72,6 +72,7 @@ struct MergePDFsView: View {
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundColor(.secondary)
+                                    .accessibilityLabel("Remove")
                             }
                             .buttonStyle(BorderlessButtonStyle())
                         }
@@ -107,7 +108,7 @@ struct MergePDFsView: View {
                 Button(isSaving ? "Merging..." : "Merge") {
                     mergeSelected()
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryActionStyle()
                 .tint(Color("Primary"))
                 .disabled(selectedDocuments.count < 2 || isSaving)
             }
@@ -264,7 +265,7 @@ struct SplitPDFView: View {
                         Spacer()
                         if allowsPicker {
                             Button("Change") { showingPicker = true }
-                                .buttonStyle(.bordered)
+                                .secondaryActionStyle()
                         }
                     }
                     Text("Pages: \(pageCount)")
@@ -272,7 +273,7 @@ struct SplitPDFView: View {
                 } else {
                     if allowsPicker {
                         Button("Choose PDF") { showingPicker = true }
-                            .buttonStyle(.bordered)
+                            .secondaryActionStyle()
                     } else {
                         Text("No PDF selected.")
                             .foregroundColor(.secondary)
@@ -297,6 +298,7 @@ struct SplitPDFView: View {
                                 } label: {
                                     Image(systemName: "minus.circle.fill")
                                         .foregroundColor(ranges.count > 1 ? .red : .secondary)
+                                        .accessibilityLabel("Remove range")
                                 }
                                 .disabled(ranges.count == 1)
                             }
@@ -327,7 +329,7 @@ struct SplitPDFView: View {
                 Button(isSaving ? "Splitting..." : "Split") {
                     splitSelected()
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryActionStyle()
                 .tint(Color("Primary"))
                 .disabled(selectedDocument == nil || isSaving || ranges.contains(where: { isInvalidRange($0) }))
             }
@@ -513,7 +515,7 @@ struct RearrangePDFView: View {
                 Button(isSaving ? "Arranging..." : "Arrange") {
                     saveRearranged()
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryActionStyle()
                 .tint(Color("Primary"))
                 .disabled(selectedDocument == nil || pageItems.isEmpty || isSaving)
             }

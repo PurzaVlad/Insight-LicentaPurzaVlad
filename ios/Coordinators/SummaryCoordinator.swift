@@ -38,6 +38,20 @@ class SummaryCoordinator: ObservableObject {
 
     // MARK: - Public
 
+    /// Fills in whatever is missing. Safe to call often: finished documents are skipped.
+    func catchUp() {
+        guard UserDefaults.standard.bool(forKey: AppConstants.UserDefaultsKeys.modelReady) else { return }
+        // Tags and keywords first, so summaries can use them.
+        generateMissingTagsIfNeeded()
+        generateMissingKeywordsIfNeeded()
+        autoSummarizeOnAppear()
+        processNextSummaryIfNeeded()
+    }
+
+    func clearQueue() {
+        summaryQueue.removeAll { $0.documentId != currentSummaryDocId }
+    }
+
     func autoSummarizeOnAppear() {
         for doc in documentManager.documents
         where isSummaryPlaceholder(doc.summary) && shouldAutoSummarize(doc) {
@@ -119,6 +133,8 @@ class SummaryCoordinator: ObservableObject {
 
     private func processNextSummaryIfNeeded() {
         guard !isSummarizing else { return }
+        // Jobs wait in the queue until the model is loaded; `catchUp` picks them up.
+        guard UserDefaults.standard.bool(forKey: AppConstants.UserDefaultsKeys.modelReady) else { return }
         guard let next = summaryQueue.first else { return }
         guard let doc = documentManager.getDocument(by: next.documentId),
               (next.force || (isSummaryPlaceholder(doc.summary) && shouldAutoSummarize(doc))) else {

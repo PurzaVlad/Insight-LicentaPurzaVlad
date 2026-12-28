@@ -23,9 +23,16 @@ class DocumentManager: ObservableObject {
     @Published private(set) var lastAccessedMap: [UUID: Date] = [:]
     @Published private(set) var vaultUnavailableMessage: String?
     @Published var pendingSuggestions: [FolderSuggestion] = []
+    /// Something the user needs to know about saving or importing. Shown as an alert.
+    @Published var storageErrorMessage: String?
+    /// Changes with the signed-in user, so views can drop what they hold for the previous one.
+    @Published private(set) var sessionId = UUID()
 
     // Private state
+    static let guestUserID = "guest"
     private var isImportingSharedInbox = false
+    private var tagRequestsInFlight: Set<UUID> = []
+    private var keywordRequestsInFlight: Set<UUID> = []
 
     init(
         persistenceService: PersistenceService = .shared,
@@ -49,9 +56,18 @@ class DocumentManager: ObservableObject {
         persistenceService.configure(userID: userID)
         fileStorageService.configure(userID: userID)
         fileStorageService.applyCurrentSecurityProfile()
+        pendingSuggestions = []
+        sessionId = UUID()
         loadDocuments()
         lastAccessedMap = loadLastAccessedMap()
         importSharedInboxIfNeeded()
+        refreshOutdatedTextIfNeeded()
+    }
+
+    /// The keychain is unreadable while the phone is locked, so a failed load is worth another try.
+    func retryLoadIfUnavailable() {
+        guard vaultUnavailableMessage != nil else { return }
+        configureForUser(persistenceService.userID)
     }
 
     func clearForSignOut() {
@@ -65,61 +81,76 @@ class DocumentManager: ObservableObject {
         prefersGridLayout = false
         lastAccessedMap = [:]
         vaultUnavailableMessage = nil
+        pendingSuggestions = []
+        sessionId = UUID()
         fileStorageService.clearAllCaches()
     }
 
-    /// Transfers all guest documents and file blobs to a newly signed-in user's namespace,
-    /// then configures the service for that user. Call this instead of `configureForUser`
-    /// when coming from guest mode and the user chose to keep their guest data.
+    /// Moves the guest library into a signed-in account, next to whatever that account already holds.
+    /// The guest copy is only removed once everything has been written to the account.
     func transferGuestData(toUserID newUID: String) {
-        let guestLoad = try? persistenceService.loadDocuments()
-        let guestConversations = (try? persistenceService.loadConversations()) ?? []
+        do {
+            persistenceService.configure(userID: Self.guestUserID)
+            let guest = try persistenceService.loadDocuments()
+            let guestConversations = try persistenceService.loadConversations()
+            try copyGuestFileBlobs(toUserID: newUID)
 
-        copyGuestFileBlobs(toUserID: newUID)
-
-        persistenceService.configure(userID: newUID)
-        fileStorageService.configure(userID: newUID)
-        fileStorageService.applyCurrentSecurityProfile()
-
-        if let result = guestLoad {
-            try? persistenceService.saveDocuments(
-                result.documents,
-                folders: result.folders,
-                prefersGridLayout: result.prefersGridLayout
+            persistenceService.configure(userID: newUID)
+            let account = try persistenceService.loadDocuments()
+            let accountIds = Set(account.documents.map(\.id))
+            let accountFolderIds = Set(account.folders.map(\.id))
+            try persistenceService.saveDocuments(
+                account.documents + guest.documents.filter { !accountIds.contains($0.id) },
+                folders: account.folders + guest.folders.filter { !accountFolderIds.contains($0.id) },
+                prefersGridLayout: account.prefersGridLayout
             )
+            if !guestConversations.isEmpty {
+                let conversations = try persistenceService.loadConversations()
+                let ids = Set(conversations.map(\.id))
+                try persistenceService.saveConversations(
+                    conversations + guestConversations.filter { !ids.contains($0.id) }
+                )
+            }
+            removeGuestData(documentIds: guest.documents.map(\.id))
+        } catch {
+            AppLogger.documents.error("Guest transfer failed: \(error.localizedDescription)")
+            storageErrorMessage = "Your guest documents couldn't be moved to this account. They are still available in guest mode."
         }
-        if !guestConversations.isEmpty {
-            try? persistenceService.saveConversations(guestConversations)
-        }
-
-        loadDocuments()
-        lastAccessedMap = loadLastAccessedMap()
-        importSharedInboxIfNeeded()
+        configureForUser(newUID)
     }
 
-    private func copyGuestFileBlobs(toUserID newUID: String) {
+    private func copyGuestFileBlobs(toUserID newUID: String) throws {
         let fm = FileManager.default
-        guard let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
-        let guestDir = appSupport.appendingPathComponent("Insight/guest/DocumentFiles", isDirectory: true)
-        let newDir   = appSupport.appendingPathComponent("Insight/\(newUID)/DocumentFiles", isDirectory: true)
+        let base = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let guestDir = base.appendingPathComponent("Insight/\(Self.guestUserID)/DocumentFiles", isDirectory: true)
+        let newDir = base.appendingPathComponent("Insight/\(newUID)/DocumentFiles", isDirectory: true)
         guard fm.fileExists(atPath: guestDir.path) else { return }
-        do {
-            if !fm.fileExists(atPath: newDir.path) {
-                try fm.createDirectory(at: newDir, withIntermediateDirectories: true, attributes: nil)
+        try fm.createDirectory(at: newDir, withIntermediateDirectories: true)
+        for item in try fm.contentsOfDirectory(at: guestDir, includingPropertiesForKeys: nil) {
+            let destination = newDir.appendingPathComponent(item.lastPathComponent)
+            if !fm.fileExists(atPath: destination.path) {
+                try fm.copyItem(at: item, to: destination)
             }
-            for item in try fm.contentsOfDirectory(at: guestDir, includingPropertiesForKeys: nil) {
-                let dest = newDir.appendingPathComponent(item.lastPathComponent)
-                if !fm.fileExists(atPath: dest.path) {
-                    try fm.copyItem(at: item, to: dest)
-                }
+        }
+    }
+
+    private func removeGuestData(documentIds: [UUID]) {
+        persistenceService.configure(userID: Self.guestUserID)
+        fileStorageService.configure(userID: Self.guestUserID)
+        do {
+            try persistenceService.saveIndex(documentIds: [], folders: [], prefersGridLayout: false)
+            try persistenceService.saveConversations([])
+            for id in documentIds {
+                persistenceService.deleteDocumentFile(id: id)
+                fileStorageService.deleteAllData(for: id)
             }
         } catch {
-            AppLogger.documents.error("Failed to copy guest file blobs: \(error.localizedDescription)")
+            AppLogger.documents.error("Failed to clear guest data after transfer: \(error.localizedDescription)")
         }
     }
 
     func importSharedInboxIfNeeded() {
-        guard persistenceService.userID != "anonymous" else { return }
+        guard persistenceService.userID != "anonymous", vaultUnavailableMessage == nil else { return }
         guard !isImportingSharedInbox else { return }
         guard let inboxURL = sharedInboxURL(createIfMissing: true) else { return }
 
@@ -159,6 +190,8 @@ class DocumentManager: ObservableObject {
             var importedDocuments: [Document] = []
             var consumedURLs: [URL] = []
             var invalidURLs: [URL] = []
+            var problems: [String] = []
+            let userID = self.persistenceService.userID
 
             for url in fileURLs {
                 // Validate file before processing
@@ -167,20 +200,29 @@ class DocumentManager: ObservableObject {
                 } catch {
                     AppLogger.documents.warning("Skipping invalid file '\(url.lastPathComponent)': \(error.localizedDescription)")
                     invalidURLs.append(url)
+                    problems.append("\(url.lastPathComponent): \(error.localizedDescription)")
                     continue
                 }
 
                 if let document = await self.processFile(at: url) {
                     importedDocuments.append(document)
                     consumedURLs.append(url)
+                } else {
+                    // Would fail again on every launch.
+                    invalidURLs.append(url)
+                    problems.append("\(url.lastPathComponent): the file could not be read")
                 }
             }
 
             await MainActor.run {
-                for document in importedDocuments {
-                    self.addDocument(document)
+                guard self.persistenceService.userID == userID else {
+                    // Someone else signed in meanwhile; leave the files for the next pass.
+                    self.isImportingSharedInbox = false
+                    return
                 }
-                for url in consumedURLs {
+                for (document, url) in zip(importedDocuments, consumedURLs) {
+                    // Keep the shared file if it couldn't be stored.
+                    guard self.addDocument(document) else { continue }
                     do { try fm.removeItem(at: url) } catch {
                         AppLogger.documents.warning("Failed to remove imported file \(url.lastPathComponent): \(error.localizedDescription)")
                     }
@@ -190,6 +232,9 @@ class DocumentManager: ObservableObject {
                     do { try fm.removeItem(at: url) } catch {
                         AppLogger.documents.warning("Failed to remove invalid file \(url.lastPathComponent): \(error.localizedDescription)")
                     }
+                }
+                if !problems.isEmpty {
+                    self.storageErrorMessage = "Some shared files couldn't be imported.\n" + problems.joined(separator: "\n")
                 }
                 self.isImportingSharedInbox = false
             }
@@ -256,7 +301,13 @@ class DocumentManager: ObservableObject {
     
     // MARK: - Document Management
     
-    func addDocument(_ document: Document) {
+    /// Returns false, and tells the user, if the document could not be stored.
+    @discardableResult
+    func addDocument(_ document: Document) -> Bool {
+        guard vaultUnavailableMessage == nil else {
+            storageErrorMessage = vaultUnavailableMessage
+            return false
+        }
         AppLogger.documents.info("Adding document '\(document.title)' (\(document.type.rawValue))")
         var updated = Self.withInferredMetadataIfNeeded(document)
 
@@ -296,8 +347,13 @@ class DocumentManager: ObservableObject {
                 originalFileData: updated.originalFileData,
                 for: updated.id
             )
+            try persistenceService.saveDocument(updated.withoutFileData())
         } catch {
-            AppLogger.documents.error("Failed to save file data: \(error.localizedDescription)")
+            AppLogger.documents.error("Failed to save document: \(error.localizedDescription)")
+            fileStorageService.deleteAllData(for: updated.id)
+            persistenceService.deleteDocumentFile(id: updated.id)
+            storageErrorMessage = "\"\(updated.title)\" couldn't be saved. Check that your iPhone has free storage and try again."
+            return false
         }
 
         // Strip binary data from in-memory document (data lives on disk)
@@ -305,14 +361,13 @@ class DocumentManager: ObservableObject {
 
         documents.append(updated)
         AppLogger.documents.info("Document array now has \(self.documents.count) items")
-        // Save only the new document file + update the index (no need to rewrite all other docs)
-        saveDocumentOnly(updated)
         saveIndex()
         AppLogger.documents.info("Document saved successfully")
 
         generateKeywords(for: updated)
         generateTags(for: updated)
         generateSummary(for: updated)
+        return true
     }
 
     func deleteDocument(_ document: Document) {
@@ -386,24 +441,26 @@ class DocumentManager: ObservableObject {
 
     func generateTags(for document: Document, force: Bool = false) {
         if !force && !document.tags.isEmpty { return }
-        guard let edgeAI = EdgeAI.shared else { return }
+        guard let edgeAI = EdgeAI.shared, tagRequestsInFlight.insert(document.id).inserted else { return }
 
         let prompt = aiService.buildTagPrompt(for: document)
 
         edgeAI.generate(prompt, resolver: { result in
             DispatchQueue.main.async {
+                self.tagRequestsInFlight.remove(document.id)
                 let raw = (result as? String ?? "")
                 let finalTags = self.aiService.processTags(rawResponse: raw, document: document)
                 self.updateTags(for: document.id, to: finalTags)
             }
         }, rejecter: { code, message, _ in
             AppLogger.ai.error("Tag generation failed - Code: \(code ?? "nil"), Message: \(message ?? "nil")")
+            DispatchQueue.main.async { self.tagRequestsInFlight.remove(document.id) }
         })
     }
 
     func generateKeywords(for document: Document, force: Bool = false) {
         if !force && !document.keywordsResume.isEmpty && aiService.isValidKeyword(document.keywordsResume) { return }
-        guard let edgeAI = EdgeAI.shared else { return }
+        guard let edgeAI = EdgeAI.shared, keywordRequestsInFlight.insert(document.id).inserted else { return }
 
         let existingKeywords = Array(Set(
             documents
@@ -411,10 +468,11 @@ class DocumentManager: ObservableObject {
                 .map { $0.keywordsResume }
         )).sorted()
 
-        let prompt = aiService.buildKeywordPrompt(for: document, existingKeywords: existingKeywords)
+        let prompt = aiService.buildKeywordPrompt(for: document)
 
         edgeAI.generate(prompt, resolver: { result in
             DispatchQueue.main.async {
+                self.keywordRequestsInFlight.remove(document.id)
                 let raw = result as? String ?? ""
                 var keyword = self.aiService.processKeyword(rawResponse: raw)
                 AppLogger.ai.debug("Keyword raw='\(raw)' → processed='\(keyword)' for '\(document.title)'")
@@ -428,6 +486,7 @@ class DocumentManager: ObservableObject {
             }
         }, rejecter: { code, message, _ in
             AppLogger.ai.error("Keyword generation failed - Code: \(code ?? "nil"), Message: \(message ?? "nil")")
+            DispatchQueue.main.async { self.keywordRequestsInFlight.remove(document.id) }
         })
     }
 
@@ -696,14 +755,19 @@ class DocumentManager: ObservableObject {
                 let raw = result as? String ?? ""
                 let jsonStr = raw.range(of: "{").flatMap { start in
                     raw.range(of: "}", options: .backwards).map { end in
-                        String(raw[start.lowerBound...end.upperBound])
+                        String(raw[start.lowerBound..<end.upperBound])
                     }
                 } ?? raw
                 guard let data = jsonStr.data(using: .utf8),
                       let parsed = try? JSONDecoder().decode(FolderSplitJSON.self, from: data),
                       !parsed.subfolders.isEmpty else { return }
+                var assigned = Set<UUID>()
                 let proposed: [ProposedSubfolder] = parsed.subfolders.compactMap { entry in
-                    let ids = entry.docs.compactMap { UUID(uuidString: $0) }
+                    let ids = entry.docs.compactMap { number -> UUID? in
+                        guard docs.indices.contains(number - 1) else { return nil }
+                        let id = docs[number - 1].id
+                        return assigned.insert(id).inserted ? id : nil
+                    }
                     return ids.isEmpty ? nil : ProposedSubfolder(name: entry.name, documentIds: ids)
                 }
                 guard !proposed.isEmpty else { return }
@@ -732,9 +796,13 @@ class DocumentManager: ObservableObject {
             moveDocument(documentId: docId, toFolder: folderId)
             checkForSplitSuggestion(folderId: folderId)
         case .createFolderAndMove(let docId, let name, let parentId):
-            createFolder(name: name, parentId: parentId)
-            if let newFolder = folders.last(where: { $0.parentId == parentId && $0.name == name }) {
-                moveDocument(documentId: docId, toFolder: newFolder.id)
+            // Several documents can suggest the same new folder.
+            func existing() -> DocumentFolder? {
+                folders.first { $0.parentId == parentId && $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            }
+            if existing() == nil { createFolder(name: name, parentId: parentId) }
+            if let folder = existing() {
+                moveDocument(documentId: docId, toFolder: folder.id)
             }
         case .splitFolder:
             break
@@ -781,41 +849,67 @@ class DocumentManager: ObservableObject {
         return fileStorageService.loadAnyFileData(for: documentId)
     }
 
-    func refreshContentIfNeeded(for documentId: UUID) async {
-        guard let doc = getDocument(by: documentId) else { return }
-        guard doc.type == .docx else { return }
+    /// Raise when text extraction improves, so documents imported earlier are read again.
+    private static let textExtractionVersion = 2
 
-        // Check if content looks like XML (indicates extraction failure)
-        let content = doc.content
-        let looksLikeXML = content.contains("<?xml") ||
-                          content.contains("<w:") ||
-                          content.contains("xmlns") ||
-                          content.contains("PK!") ||
-                          (content.filter { $0 == "<" }.count > 20 && content.count > 200)
+    /// Early versions read only the first page of scanned PDFs and spreadsheets, and ran Word
+    /// paragraphs together. Reads those files again, once, in the background.
+    private func refreshOutdatedTextIfNeeded() {
+        guard vaultUnavailableMessage == nil else { return }
+        let userID = persistenceService.userID
+        let key = "textExtractionVersion_\(userID)"
+        guard UserDefaults.standard.integer(forKey: key) < Self.textExtractionVersion else { return }
+        let candidates = documents.filter { [.docx, .pptx, .xlsx, .pdf].contains($0.type) }.map(\.id)
 
-        if looksLikeXML, let data = fileStorageService.loadOriginalFileData(for: documentId) {
-            let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("repair_\(doc.id).docx")
-            do {
-                try data.write(to: tempURL)
-                let result = try await fileProcessingService.processFile(at: tempURL)
-                do { try FileManager.default.removeItem(at: tempURL) } catch {
-                    AppLogger.documents.warning("Failed to remove temp file: \(error.localizedDescription)")
-                }
-
-                // Check if the new extraction is better
-                let newLooksLikeXML = result.content.contains("<?xml") ||
-                                     result.content.contains("<w:") ||
-                                     result.content.contains("xmlns")
-
-                if !result.content.isEmpty && !newLooksLikeXML {
-                    updateContent(for: documentId, to: result.content)
-                }
-            } catch {
-                AppLogger.documents.error("Content refresh failed: \(error.localizedDescription)")
+        Task.detached(priority: .utility) { [weak self] in
+            for id in candidates {
+                guard let self, await self.isCurrentUser(userID) else { return }
+                await self.refreshContent(for: id, userID: userID)
             }
+            UserDefaults.standard.set(Self.textExtractionVersion, forKey: key)
         }
     }
-    
+
+    @MainActor
+    private func isCurrentUser(_ userID: String) -> Bool {
+        persistenceService.userID == userID
+    }
+
+    private func refreshContent(for documentId: UUID, userID: String) async {
+        guard let type = await MainActor.run(body: { getDocument(by: documentId)?.type }),
+              let data = fileStorageService.loadOriginalFileData(for: documentId)
+                ?? fileStorageService.loadPdfData(for: documentId)
+        else { return }
+
+        // The magic bytes tell .docx from an old binary .doc, which the reader can't handle better now.
+        let isZip = data.starts(with: [0x50, 0x4B])
+        guard isZip || type == .pdf else { return }
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("refresh_\(documentId.uuidString).\(type.rawValue)")
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
+            let result = try await fileProcessingService.processFile(at: url)
+            await MainActor.run {
+                guard persistenceService.userID == userID,
+                      let index = documents.firstIndex(where: { $0.id == documentId }) else { return }
+                let old = documents[index]
+                // Office files are read exactly, so the new text wins even when it is shorter: the old one
+                // could carry leftover XML. Recognised text from a PDF is only replaced with more text.
+                let isBetter = isZip
+                    ? !result.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    : result.content.count >= old.content.count
+                guard isBetter, result.content != old.content else { return }
+                let updated = old.with(content: result.content).with(ocrPages: result.ocrPages)
+                documents[index] = updated
+                saveDocumentOnly(updated)
+            }
+        } catch {
+            AppLogger.documents.error("Content refresh failed: \(error.localizedDescription)")
+        }
+    }
+
     func generateSummary(
         for document: Document,
         force: Bool = false,
@@ -930,6 +1024,8 @@ class DocumentManager: ObservableObject {
 
     /// Full save: rewrites every document file + index. Use for bulk ops (migration, reorder, vault reset).
     private func saveState() {
+        // Never write over a library that could not be read.
+        guard vaultUnavailableMessage == nil else { return }
         do {
             try persistenceService.saveDocuments(documents, folders: folders, prefersGridLayout: prefersGridLayout)
             AppLogger.documents.info("Successfully saved \(self.documents.count) documents + \(self.folders.count) folders")
@@ -940,6 +1036,7 @@ class DocumentManager: ObservableObject {
 
     /// Saves a single document's encrypted file. No index update.
     private func saveDocumentOnly(_ doc: Document) {
+        guard vaultUnavailableMessage == nil else { return }
         do {
             try persistenceService.saveDocument(doc)
         } catch {
@@ -949,6 +1046,7 @@ class DocumentManager: ObservableObject {
 
     /// Saves only the index (document ordering + folders + layout preference). No per-doc writes.
     private func saveIndex() {
+        guard vaultUnavailableMessage == nil else { return }
         do {
             try persistenceService.saveIndex(documentIds: documents.map(\.id), folders: folders, prefersGridLayout: prefersGridLayout)
         } catch {
@@ -958,6 +1056,8 @@ class DocumentManager: ObservableObject {
     
     private func loadDocuments() {
         fileStorageService.cleanupShareTempFiles()
+        LibraryBackup.removeLeftovers()
+        vaultUnavailableMessage = nil
         do {
             let loaded = try persistenceService.loadDocuments()
             let backfilled = loaded.documents.map { Self.withBackfilledMetadata($0) }
@@ -1004,11 +1104,7 @@ class DocumentManager: ObservableObject {
             self.documents = []
             self.folders = []
             self.prefersGridLayout = false
-            if let persistenceError = error as? PersistenceError, case .vaultUnavailable = persistenceError {
-                self.vaultUnavailableMessage = "Storage unavailable or corrupted. Reset local vault to continue."
-            } else {
-                self.vaultUnavailableMessage = nil
-            }
+            self.vaultUnavailableMessage = "Your documents can't be opened right now. Nothing was deleted. Unlock your iPhone and reopen Insight."
         }
     }
 
@@ -1026,6 +1122,77 @@ class DocumentManager: ObservableObject {
         } catch {
             AppLogger.documents.error("Failed to reset local vault: \(error.localizedDescription)")
         }
+    }
+
+    // MARK: - Backup
+
+    /// Documents that can't be read right now and would be missing from a backup.
+    var unreadableDocumentCount: Int { persistenceService.unreadableDocumentCount }
+
+    private var lastBackupKey: String { "lastLibraryBackup_\(persistenceService.userID)" }
+
+    var lastBackupDate: Date? {
+        get { UserDefaults.standard.object(forKey: lastBackupKey) as? Date }
+        set {
+            objectWillChange.send()
+            UserDefaults.standard.set(newValue, forKey: lastBackupKey)
+        }
+    }
+
+    /// Adds what the backup holds to the library. Nothing already here is changed or removed.
+    @MainActor
+    func restore(_ backup: LibraryBackup.Opened, progress: (Double) -> Void) async throws -> LibraryBackup.RestoreResult {
+        guard vaultUnavailableMessage == nil else { throw BackupError.libraryUnavailable }
+        let userID = persistenceService.userID
+
+        let knownFolders = Set(folders.map(\.id))
+        folders += backup.manifest.folders.filter { !knownFolders.contains($0.id) }
+        // Whatever happens below, documents already stored must stay listed.
+        defer { if persistenceService.userID == userID { saveIndex() } }
+
+        let folderIds = Set(folders.map(\.id))
+        var known = Set(documents.map(\.id))
+        var result = LibraryBackup.RestoreResult()
+        let ids = backup.manifest.documentIds
+        for (index, id) in ids.enumerated() {
+            guard known.insert(id).inserted else {
+                result.alreadyHere += 1
+                continue
+            }
+            let contents: LibraryBackup.Contents
+            do {
+                contents = try await Task.detached { try backup.contents(of: id) }.value
+            } catch {
+                // One damaged document must not cost the others.
+                AppLogger.documents.error("Backup document \(id.uuidString) is unreadable: \(error.localizedDescription)")
+                result.unreadable += 1
+                continue
+            }
+            guard persistenceService.userID == userID else { throw BackupError.accountChanged }
+
+            var document = contents.document
+            if let folderId = document.folderId, !folderIds.contains(folderId) {
+                document = document.with(folderId: nil, sortOrder: document.sortOrder)
+            }
+            do {
+                try fileStorageService.saveFileData(
+                    imageData: contents.images, pdfData: contents.pdf, originalFileData: contents.original, for: id
+                )
+                try persistenceService.saveDocument(document)
+            } catch {
+                fileStorageService.deleteAllData(for: id)
+                persistenceService.deleteDocumentFile(id: id)
+                throw error
+            }
+            documents.append(document)
+            result.added += 1
+            progress(Double(index + 1) / Double(ids.count))
+
+            generateKeywords(for: document)
+            generateTags(for: document)
+            generateSummary(for: document)
+        }
+        return result
     }
 
     func applyCurrentSecurityProfile() {

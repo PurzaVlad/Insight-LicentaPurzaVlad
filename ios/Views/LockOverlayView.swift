@@ -3,11 +3,13 @@ import SwiftUI
 struct LockOverlayView: View {
     @ObservedObject var lockManager: LockManager
     var onSignOut: (() -> Void)? = nil
+    @FocusState private var isPasscodeFocused: Bool
 
     var body: some View {
         ZStack {
             Rectangle()
-                .fill(.ultraThinMaterial)
+                // Not glass: this has to hide the documents behind it.
+                .fill(.thickMaterial)
                 .ignoresSafeArea()
 
             VStack(spacing: 16) {
@@ -31,6 +33,8 @@ struct LockOverlayView: View {
                         .keyboardType(.numberPad)
                         .textContentType(.oneTimeCode)
                         .multilineTextAlignment(.center)
+                        .focused($isPasscodeFocused)
+                        .onAppear { isPasscodeFocused = true }
                         .onChange(of: lockManager.passcodeEntry) { newValue in
                             let filtered = String(newValue.filter { $0.isNumber }.prefix(6))
                             if filtered != newValue {
@@ -48,6 +52,7 @@ struct LockOverlayView: View {
                         Button(lockManager.isUnlocking ? "Checking..." : "Use Face ID") {
                             lockManager.attemptFaceIDUnlock()
                         }
+                        .primaryActionStyle()
                         .disabled(lockManager.isUnlocking)
                     }
 
@@ -57,6 +62,7 @@ struct LockOverlayView: View {
                             lockManager.unlockErrorMessage = ""
                             lockManager.passcodeEntry = ""
                         }
+                        .secondaryActionStyle()
                     }
                 }
 

@@ -7,6 +7,7 @@ enum AppError: LocalizedError {
     case ai(AIError)
     case validation(ValidationError)
     case fileStorage(FileStorageError)
+    case backup(BackupError)
 
     var errorDescription: String? {
         switch self {
@@ -21,6 +22,8 @@ enum AppError: LocalizedError {
         case .validation(let error):
             return error.errorDescription
         case .fileStorage(let error):
+            return error.errorDescription
+        case .backup(let error):
             return error.errorDescription
         }
     }
@@ -140,6 +143,38 @@ enum AIError: LocalizedError {
             return "Invalid AI response format"
         case .timeout:
             return "AI generation timed out"
+        }
+    }
+}
+
+enum BackupError: LocalizedError {
+    case couldNotWrite
+    case notABackup
+    case damaged
+    case newerVersion
+    case wrongPassword
+    case notEnoughSpace(Int64)
+    case libraryUnavailable
+    case accountChanged
+
+    var errorDescription: String? {
+        switch self {
+        case .couldNotWrite:
+            return "The backup file couldn't be written."
+        case .notABackup:
+            return "This file isn't an Insight backup."
+        case .damaged:
+            return "This backup is damaged and can't be read."
+        case .newerVersion:
+            return "This backup was made by a newer version of Insight. Update the app and try again."
+        case .wrongPassword:
+            return "That password doesn't open this backup."
+        case .notEnoughSpace(let missing):
+            return "Not enough storage. Free up about \(ByteCountFormatter.string(fromByteCount: missing, countStyle: .file)) and try again."
+        case .libraryUnavailable:
+            return "Your documents can't be opened right now. Unlock your iPhone and reopen Insight."
+        case .accountChanged:
+            return "The account changed while the backup was being restored."
         }
     }
 }

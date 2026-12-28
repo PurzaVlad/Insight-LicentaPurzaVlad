@@ -20,7 +20,7 @@ struct FolderSuggestionCardView: View {
                         .font(.subheadline.weight(.medium))
                     Text(docTitle)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                         .lineLimit(1)
                 }
                 Spacer()
@@ -33,7 +33,7 @@ struct FolderSuggestionCardView: View {
                     documentManager.dismissFolderSuggestion(suggestion)
                 } label: {
                     Image(systemName: "xmark")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                 }
                 .buttonStyle(.plain)
             }
@@ -51,7 +51,7 @@ struct FolderSuggestionCardView: View {
                         .font(.subheadline.weight(.medium))
                     Text(docTitle)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                         .lineLimit(1)
                 }
                 Spacer()
@@ -64,7 +64,7 @@ struct FolderSuggestionCardView: View {
                     documentManager.dismissFolderSuggestion(suggestion)
                 } label: {
                     Image(systemName: "xmark")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                 }
                 .buttonStyle(.plain)
             }
@@ -84,7 +84,7 @@ struct FolderSuggestionCardView: View {
                         .font(.subheadline.weight(.medium))
                     Text("Split into: \(subNames)\(proposed.count > 3 ? "…" : "")")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                         .lineLimit(1)
                 }
                 Spacer()
@@ -97,7 +97,7 @@ struct FolderSuggestionCardView: View {
                     documentManager.dismissFolderSuggestion(suggestion)
                 } label: {
                     Image(systemName: "xmark")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                 }
                 .buttonStyle(.plain)
             }
@@ -122,7 +122,7 @@ struct FolderSplitReviewSheet: View {
                 Section {
                     Text("AI suggests splitting \"\(folder.name)\" into \(proposed.count) subfolders based on document topics.")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                 }
                 ForEach(proposed, id: \.name) { sub in
                     Section(sub.name) {

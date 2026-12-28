@@ -46,21 +46,47 @@ struct DocumentThumbnailView: UIViewRepresentable {
         let imageView = UIImageView()
         imageView.contentMode = .scaleAspectFill
         imageView.clipsToBounds = true
+        imageView.backgroundColor = .tertiarySystemFill
         return imageView
     }
 
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    /// Remembers which document the view shows, so a slow thumbnail never lands on another row.
+    final class Coordinator {
+        var documentId: UUID?
+    }
+
+    /// Shown until the real thumbnail is ready, and kept when the system cannot make one.
+    private func showPlaceholder(in view: UIImageView) {
+        let configuration = UIImage.SymbolConfiguration(pointSize: size.height * 0.4)
+        view.contentMode = .center
+        view.tintColor = UIColor(named: "Primary")
+        view.image = UIImage(systemName: iconForDocumentType(document.type), withConfiguration: configuration)
+            ?? UIImage(named: iconForDocumentType(document.type))
+    }
+
     func updateUIView(_ uiView: UIImageView, context: Context) {
+        let coordinator = context.coordinator
+        if coordinator.documentId != document.id {
+            coordinator.documentId = document.id
+            showPlaceholder(in: uiView)
+        }
+
         if document.type == .scanned, let imageData = documentManager.imageData(for: document.id)?.first, let uiImage = UIImage(data: imageData) {
+            uiView.contentMode = .scaleAspectFill
             uiView.image = renderThumbnail(from: uiImage, size: size)
             return
         }
 
         if let imageData = documentManager.imageData(for: document.id)?.first, let uiImage = UIImage(data: imageData) {
+            uiView.contentMode = .scaleAspectFill
             uiView.image = renderThumbnail(from: uiImage, size: size)
             return
         }
 
         if let pdfData = documentManager.pdfData(for: document.id), let image = thumbnailFromPDF(data: pdfData, size: size) {
+            uiView.contentMode = .scaleAspectFill
             uiView.image = image
             return
         }
@@ -81,7 +107,7 @@ struct DocumentThumbnailView: UIViewRepresentable {
         }
 
         guard let data else {
-            uiView.image = nil
+            showPlaceholder(in: uiView)
             return
         }
 
@@ -105,6 +131,8 @@ struct DocumentThumbnailView: UIViewRepresentable {
         QLThumbnailGenerator.shared.generateRepresentations(for: request) { representation, _, _ in
             guard let representation = representation else { return }
             DispatchQueue.main.async {
+                guard coordinator.documentId == document.id else { return }
+                uiView.contentMode = .scaleAspectFill
                 uiView.image = representation.uiImage
             }
         }

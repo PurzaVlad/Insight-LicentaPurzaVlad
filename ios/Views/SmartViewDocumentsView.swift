@@ -197,7 +197,7 @@ struct SmartViewDocumentsView: View {
             SettingsView()
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
-                .modifier(SettingsSheetBackgroundModifier())
+                .legacySheetMaterial()
         }
         .fullScreenCover(isPresented: $showingScanner) {
             if scannerMode == .document, VNDocumentCameraViewController.isSupported {

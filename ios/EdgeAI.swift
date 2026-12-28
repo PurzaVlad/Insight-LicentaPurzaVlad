@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import React
 
 @objc(EdgeAI)
@@ -11,6 +12,12 @@ class EdgeAI: RCTEventEmitter {
     override init() {
         super.init()
         EdgeAI.shared = self
+        // "Ready" describes the running process: the model still has to load after every launch.
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey: AppConstants.UserDefaultsKeys.modelReady) {
+            defaults.set(true, forKey: AppConstants.UserDefaultsKeys.modelInstalled)
+        }
+        defaults.set(false, forKey: AppConstants.UserDefaultsKeys.modelReady)
     }
 
     override static func requiresMainQueueSetup() -> Bool { true }
@@ -52,7 +59,7 @@ class EdgeAI: RCTEventEmitter {
             #if DEBUG
             print("[EdgeAI] Error: Model is not ready")
             #endif
-            reject("MODEL_NOT_READY", "AI model is not ready yet.", nil)
+            reject("MODEL_NOT_READY", "The AI model isn't ready yet. It will answer as soon as it has loaded.", nil)
             return
         }
 
@@ -116,21 +123,54 @@ class EdgeAI: RCTEventEmitter {
         resolve(["consented": consented, "declined": declined])
     }
 
-    @objc func setDownloadProgress(_ progress: Double) {
-        let post = {
-            NotificationCenter.default.post(
-                name: NSNotification.Name("ModelDownloadProgress"),
-                object: nil,
-                userInfo: ["progress": progress]
-            )
+    /// True on mobile data, a personal hotspot or Low Data Mode.
+    @objc func isMeteredConnection(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { path in
+            // Only the first answer is needed, and a promise resolves once.
+            monitor.pathUpdateHandler = nil
+            monitor.cancel()
+            resolve(path.isExpensive || path.isConstrained)
         }
-        if Thread.isMainThread { post() } else { DispatchQueue.main.async { post() } }
+        monitor.start(queue: DispatchQueue(label: "com.purzavlad.insight.metered"))
+    }
+
+    @objc func setDownloadProgress(_ progress: Double) {
+        DispatchQueue.main.async { ModelStatus.shared.update(.downloading(progress)) }
+    }
+
+    /// Every state except downloading and ready, which have their own calls.
+    @objc(setModelPhase:message:)
+    func setModelPhase(_ phase: String, message: String) {
+        DispatchQueue.main.async {
+            UserDefaults.standard.set(false, forKey: AppConstants.UserDefaultsKeys.modelReady)
+            switch phase {
+            case "waitingForWiFi": ModelStatus.shared.update(.waitingForWiFi)
+            case "loading": ModelStatus.shared.update(.loading)
+            case "failed": ModelStatus.shared.update(.failed(message))
+            default: ModelStatus.shared.update(.off)
+            }
+        }
+    }
+
+    /// The model can always be downloaded again, so it must not fill the user's iCloud backup.
+    @objc func excludeFromBackup(_ path: String) {
+        do {
+            var url = URL(fileURLWithPath: path)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try url.setResourceValues(values)
+        } catch {
+            AppLogger.ai.error("Could not exclude the model from backup: \(error.localizedDescription)")
+        }
     }
 
     @objc(setModelReady:)
     func setModelReady(_ ready: Bool) {
         let applyReadyState = {
             UserDefaults.standard.set(ready, forKey: "modelReady")
+            if ready { UserDefaults.standard.set(true, forKey: AppConstants.UserDefaultsKeys.modelInstalled) }
+            ModelStatus.shared.update(ready ? .ready : .loading)
             NotificationCenter.default.post(
                 name: NSNotification.Name("ModelReadyStatus"),
                 object: nil,

@@ -173,7 +173,7 @@ class AIService {
         switch length {
         case .short:
             let lowOCRHint = factCount < 2 ? " If the content is unclear or unreadable, state that briefly." : ""
-            return "Write 2 plain sentences: first, what type of document this is and who or what it concerns; second, what it specifically covers or establishes. State only what is shown. No preamble, no markdown, no bullets.\(typeHint)\(lowOCRHint)"
+            return "Write 2 plain sentences: first, what type of document this is and who or what it concerns; second, its most important facts, with the exact amounts, dates and decisions. State only what is shown. No preamble, no markdown, no bullets.\(typeHint)\(lowOCRHint)"
         case .medium:
             return "List 4-6 of the document's most important points as bullet items. Start each with `- `. Each bullet is one clear statement under 20 words. Include key facts, figures, names, or decisions. No intro line, no closing line, no inferences.\(typeHint)"
         case .long:
@@ -248,11 +248,15 @@ class AIService {
         return """
         <<<TAG_REQUEST>>>
         <<<N_PREDICT:50>>>
-        List exactly 4 concept tags for this document. Each tag is 1-3 words. Cover: the domain or field, the main subject or named entity, the purpose or action, and one additional relevant concept.
-        Output format: one tag per line, nothing else. No numbering. No bullets. No explanation.
-
         Document:
         \(content)
+
+        Write exactly 4 tags for this document, one per line, each 1-3 words: its field, its main person, company or thing, its type, and one more key topic.
+        Example for a dentist's bill:
+        Healthcare
+        Bright Dental
+        Invoice
+        Tooth crown
         """
     }
 
@@ -289,7 +293,7 @@ class AIService {
             )
             // Allow only letters, digits, spaces, hyphens
             cleaned = cleaned.replacingOccurrences(
-                of: "[^A-Za-z0-9 \\-]",
+                of: "[^\\p{L}\\p{N} \\-]",
                 with: "",
                 options: .regularExpression
             )
@@ -323,7 +327,12 @@ class AIService {
         // Title-case each tag
         return deduped.prefix(limit).map { tag in
             tag.split(separator: " ")
-               .map { word in word.prefix(1).uppercased() + word.dropFirst().lowercased() }
+               .map { word in
+                   // Short capitals are usually abbreviations: keep PDF, VAT, IBAN as they are.
+                   word.count <= 4 && word == word.uppercased()
+                       ? String(word)
+                       : word.prefix(1).uppercased() + word.dropFirst().lowercased()
+               }
                .joined(separator: " ")
         }
     }
@@ -352,8 +361,8 @@ class AIService {
 
     /// Builds a keyword prompt that identifies the document archetype (type, not topic).
     /// Uses the KEYWORD_REQUEST marker so JS routes it through a dedicated low-temperature,
-    /// single-line generation path with the few-shot system prompt in JS.
-    func buildKeywordPrompt(for document: Document, existingKeywords: [String] = []) -> String {
+    /// single-line generation path.
+    func buildKeywordPrompt(for document: Document) -> String {
         let titleAnchor: String = {
             let base = document.title
             if let dotRange = base.range(of: ".", options: .backwards) {
@@ -363,15 +372,12 @@ class AIService {
         }()
 
         let rawContent = fullDocumentText(for: document)
-        let briefContent = rawContent.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200)
+        let briefContent = rawContent.trimmingCharacters(in: .whitespacesAndNewlines).prefix(700)
         let contentHint = briefContent.isEmpty ? "" : "\nContent: \(briefContent)"
 
-        var prompt = "<<<KEYWORD_REQUEST>>>\nTitle: \(titleAnchor)\(contentHint)"
-        if !existingKeywords.isEmpty {
-            let list = existingKeywords.prefix(30).joined(separator: ", ")
-            prompt += "\nExisting categories (reuse one exactly if it matches): \(list)"
-        }
-        return prompt
+        // Listing the categories already in use makes the model pick one of them even when none fits.
+        // `normalizeKeyword` joins near-identical names afterwards.
+        return "<<<KEYWORD_REQUEST>>>\nTitle: \(titleAnchor)\(contentHint)\n\nName the general subject area of this document in 1-3 words, for example Finance, Legal, Healthcare, Employment, Real Estate, Travel, Vehicles or Project Management. Reply with the subject area only."
     }
 
     func buildSubfolderRoutingPrompt(document: Document, parentFolder: DocumentFolder, subfolders: [DocumentFolder]) -> String {
@@ -380,7 +386,9 @@ class AIService {
     }
 
     func buildFolderSplitPrompt(folder: DocumentFolder, documents: [Document]) -> String {
-        let docList = documents.map { "- \($0.id.uuidString): \($0.title)" }.joined(separator: "\n")
+        // Short numbers instead of UUIDs: the model has to repeat every reference in its answer,
+        // and ten UUIDs alone would overrun the output limit.
+        let docList = documents.enumerated().map { "\($0.offset + 1): \($0.element.title)" }.joined(separator: "\n")
         return "<<<FOLDER_SPLIT_REQUEST>>>\nFolder: \(folder.name)\nDocuments:\n\(docList)"
     }
 
@@ -506,7 +514,7 @@ class AIService {
         let userSnip = String(userMessage.prefix(200))
         let assistantSnip = String(assistantExcerpt.prefix(300))
         return """
-        <<<NO_HISTORY>>>
+        <<<TITLE_REQUEST>>>
         Based on this conversation excerpt, write a short title (4–7 words, no punctuation at the end).
         Output only the title text, nothing else.
 

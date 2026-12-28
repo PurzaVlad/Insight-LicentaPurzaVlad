@@ -26,25 +26,24 @@ struct ModelConsentView: View {
                             .font(.title2)
                             .fontWeight(.bold)
 
-                        Text("Insight analyzes your documents directly on your device — nothing is sent to the cloud. An AI model (~1 GB) will be downloaded once and stored locally.")
+                        Text("Insight analyzes your documents directly on your device — nothing is sent to the cloud. An AI model (about 1.2 GB) will be downloaded once and stored locally.")
                             .font(.body)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 28)
                     }
 
-                    VStack(spacing: 6) {
-                        HStack(spacing: 10) {
-                            Image(systemName: "internaldrive")
-                                .foregroundStyle(Color("Primary"))
-                                .font(.system(size: 15, weight: .medium))
-                            Text("~1 GB will be downloaded to your device")
+                    HStack(spacing: 14) {
+                        Image(systemName: "internaldrive")
+                            .foregroundStyle(Color("Primary"))
+                            .font(.system(size: 15, weight: .medium))
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("About 1.2 GB will be downloaded to your device")
                                 .font(.subheadline)
-                                .foregroundStyle(.primary)
+                            Text("Wi-Fi recommended for first-time setup.")
+                                .font(.caption)
+                                .foregroundStyle(Color.secondary)
                         }
-                        Text("Wi-Fi recommended for first-time setup.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                     }
                     .padding(.horizontal, 20)
                     .padding(.vertical, 13)
@@ -65,7 +64,7 @@ struct ModelConsentView: View {
                             .fontWeight(.semibold)
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .primaryActionStyle()
                     .tint(Color("Primary"))
                     .controlSize(.large)
                     .padding(.horizontal)
@@ -75,7 +74,7 @@ struct ModelConsentView: View {
                     } label: {
                         Text("Not Now")
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                     }
                     .padding(.bottom, 48)
                 }
@@ -84,12 +83,7 @@ struct ModelConsentView: View {
     }
 
     private func grantConsent() {
-        UserDefaults.standard.set(true, forKey: "modelDownloadConsented")
-        NotificationCenter.default.post(name: NSNotification.Name("ModelConsentGranted"), object: nil)
-        // Signal JS layer
-        DispatchQueue.main.async {
-            EdgeAI.shared?.sendEvent(withName: "ModelConsentGranted", body: [:])
-        }
+        ModelStatus.shared.requestDownload()
         withAnimation(.easeInOut(duration: 0.25)) {
             hasSeenModelConsent = true
         }

@@ -48,7 +48,7 @@ private struct GuestOnlyView: View {
             Text("Use Insight without an account")
                 .font(.title2.bold())
             Text("Accounts are for people aged 13 and over. Your documents stay on this device.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.secondary)
             Button {
                 authService.continueAsGuest()
             } label: {
@@ -56,7 +56,7 @@ private struct GuestOnlyView: View {
                     .fontWeight(.semibold)
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .primaryActionStyle()
             .controlSize(.large)
             .padding(.top, 8)
         }

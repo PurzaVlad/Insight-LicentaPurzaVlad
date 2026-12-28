@@ -1,72 +1,118 @@
-import RNFS from "react-native-fs";
+import RNFS from 'react-native-fs';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
-export const downloadModel = (
-  modelName: string,
-  modelUrl: string,
-  onProgress: (progress: number) => void,
-  hfToken?: string
-): { promise: Promise<string>; cancel: () => void } => {
-  const safeModelName = modelName.split('/').pop() || modelName;
-  const destPath = `${RNFS.DocumentDirectoryPath}/${safeModelName}`;
+export const MODEL = {
+  filename: 'Ternary-Bonsai-2-4B-Q2_0.gguf',
+  // A fixed revision, so the file behind the link always matches `sizeBytes`.
+  url: 'https://huggingface.co/prism-ml/Ternary-Bonsai-2-4B-gguf/resolve/50ebba61be85e5be07e8083db468ace0fc1bac43/Ternary-Bonsai-2-4B-Q2_0.gguf',
+  sizeBytes: 1212103520,
+};
 
-  let jobId: number | null = null;
-  let cancelled = false;
+/** Set by versions that downloaded straight into the final path. */
+const LEGACY_IN_PROGRESS_KEY = 'edgeai:model_download_state';
+const DOWNLOAD_ATTEMPTS = 2;
+/** Left free after the download, so iOS and the user's own documents still fit. */
+const SPARE_BYTES = 300 * 1024 * 1024;
 
-  const promise = new Promise<string>((resolve, reject) => {
-    if (!safeModelName || !modelUrl) {
-      reject(new Error('Invalid model name or URL'));
-      return;
-    }
+export const modelPath = (): string =>
+  `${RNFS.DocumentDirectoryPath}/${MODEL.filename}`;
 
-    console.log("Starting download from:", modelUrl);
+const removeIfPresent = async (path: string): Promise<void> => {
+  if (await RNFS.exists(path)) await RNFS.unlink(path);
+};
 
-    const headers: Record<string, string> = {};
-    if (hfToken) {
-      headers['Authorization'] = `Bearer ${hfToken}`;
-    }
+/**
+ * New downloads only reach the final path once complete. A file left by an older
+ * version is trusted if its size is right, or if no download was cut short.
+ */
+export const hasCompleteModel = async (): Promise<boolean> => {
+  const path = modelPath();
+  if (!(await RNFS.exists(path))) return false;
+  const size = Number((await RNFS.stat(path)).size);
+  if (size === MODEL.sizeBytes) return true;
+  const interrupted = await AsyncStorage.getItem(LEGACY_IN_PROGRESS_KEY);
+  return interrupted === null && size > MODEL.sizeBytes * 0.95;
+};
 
-    const downloadTask = RNFS.downloadFile({
-      fromUrl: modelUrl,
-      toFile: destPath,
-      progressDivider: 5,
-      headers: Object.keys(headers).length > 0 ? headers : undefined,
-      begin: (res) => {
-        jobId = res.jobId;
-        console.log("Download started:", res);
-      },
-      progress: ({ bytesWritten, contentLength }: { bytesWritten: number; contentLength: number }) => {
-        if (cancelled) return;
-        const progress = (bytesWritten / contentLength) * 100;
-        console.log("Download progress:", progress);
-        onProgress(Math.floor(progress));
-      },
-    });
+const assertFreeSpace = async (): Promise<void> => {
+  const {freeSpace} = await RNFS.getFSInfo();
+  const missing = MODEL.sizeBytes + SPARE_BYTES - freeSpace;
+  if (missing > 0) {
+    const gigabytes = (Math.ceil(missing / 1e8) / 10).toFixed(1);
+    throw new Error(
+      `Not enough storage. Free up about ${gigabytes} GB and try again.`,
+    );
+  }
+};
 
-    downloadTask.promise.then((result) => {
-      if (cancelled) {
-        reject(new Error('Download cancelled'));
-        return;
-      }
-      if (result.statusCode === 200) {
-        resolve(destPath);
-      } else {
-        reject(new Error(`Download failed with status code: ${result.statusCode}`));
-      }
-    }).catch((error) => {
-      if (cancelled) {
-        reject(new Error('Download cancelled'));
-      } else {
-        reject(new Error(`Failed to download model: ${error instanceof Error ? error.message : 'Unknown error'}`));
-      }
-    });
+const downloadTo = async (
+  path: string,
+  onProgress: (fraction: number) => void,
+  onStart: (jobId: number) => void,
+): Promise<void> => {
+  let expected = 0;
+  let lastPercent = -1;
+  const {promise} = RNFS.downloadFile({
+    fromUrl: MODEL.url,
+    toFile: path,
+    progressInterval: 250,
+    begin: ({jobId, contentLength}) => {
+      expected = contentLength;
+      onStart(jobId);
+    },
+    progress: ({bytesWritten, contentLength}) => {
+      const percent = Math.floor((bytesWritten / contentLength) * 100);
+      if (percent === lastPercent) return;
+      lastPercent = percent;
+      onProgress(percent / 100);
+    },
   });
+  const {statusCode, bytesWritten} = await promise;
+  if (statusCode !== 200) {
+    throw new Error(`The download server answered with code ${statusCode}.`);
+  }
+  if (bytesWritten < (expected > 0 ? expected : MODEL.sizeBytes)) {
+    throw new Error('The download was cut short.');
+  }
+};
 
-  const cancel = () => {
-    cancelled = true;
-    if (jobId !== null) {
-      try { RNFS.stopDownload(jobId); } catch {}
+/** Makes sure the model file is on disk, downloading it if needed. */
+export const ensureModel = async (
+  onProgress: (fraction: number) => void,
+  signal: {cancelled: boolean; jobId: number | null},
+): Promise<string> => {
+  const path = modelPath();
+  if (await hasCompleteModel()) return path;
+
+  const partial = `${path}.part`;
+  await removeIfPresent(path);
+  await removeIfPresent(partial);
+  await assertFreeSpace();
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      onProgress(0);
+      await downloadTo(partial, onProgress, jobId => {
+        signal.jobId = jobId;
+      });
+      await RNFS.moveFile(partial, path);
+      await AsyncStorage.removeItem(LEGACY_IN_PROGRESS_KEY);
+      return path;
+    } catch (error) {
+      await removeIfPresent(partial);
+      if (signal.cancelled || attempt >= DOWNLOAD_ATTEMPTS) throw error;
+    } finally {
+      signal.jobId = null;
     }
-  };
+  }
+};
 
-  return { promise, cancel };
+/** Frees the space of models from earlier versions. Call once the current one works. */
+export const removeOtherModels = async (): Promise<void> => {
+  const items = await RNFS.readDir(RNFS.DocumentDirectoryPath);
+  for (const item of items) {
+    if (item.isFile() && item.name.endsWith('.gguf') && item.name !== MODEL.filename) {
+      await RNFS.unlink(item.path);
+    }
+  }
 };

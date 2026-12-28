@@ -12,6 +12,23 @@ class AppDelegate: RCTAppDelegate {
     self.dependencyProvider = RCTAppDependencyProvider()
     self.automaticallyLoadReactNativeWindow = false
 
+    // From iOS 26 on, bars bring their own Liquid Glass. Any custom appearance turns it off.
+    if #unavailable(iOS 26.0) {
+      configureTransparentBars()
+    }
+
+    // You can add your custom initial props in the dictionary below.
+    // They will be passed down to the ViewController used by React Native.
+    self.initialProps = [:]
+
+#if DEBUG
+    PersistenceService.shared.runSecuritySelfChecks()
+#endif
+
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  private func configureTransparentBars() {
     // Ensure standard iOS horizontal margins for nav bar titles and bar buttons.
 
     // Configure Tab Bar to be completely transparent
@@ -45,16 +62,6 @@ class AppDelegate: RCTAppDelegate {
     navBar.preservesSuperviewLayoutMargins = true
     navBar.insetsLayoutMarginsFromSafeArea = true
     navBar.layoutMargins = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
-
-    // You can add your custom initial props in the dictionary below.
-    // They will be passed down to the ViewController used by React Native.
-    self.initialProps = [:]
-
-#if DEBUG
-    PersistenceService.shared.runSecuritySelfChecks()
-#endif
-
-    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
   override func sourceURL(for bridge: RCTBridge) -> URL? {

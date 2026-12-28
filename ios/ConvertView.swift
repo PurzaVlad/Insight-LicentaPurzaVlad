@@ -115,7 +115,7 @@ struct ConvertView: View {
                 SettingsView()
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
-                    .modifier(SharedSettingsSheetBackgroundModifier())
+                    .legacySheetMaterial()
             }
             .onAppear {
                 handlePendingDeepLinkIfNeeded()
@@ -233,6 +233,7 @@ private struct ConvertFlowView: View {
     @State private var pendingConsentDocument: Document? = nil
     @State private var pendingConsentMode: PDFToOfficeMode = .ocrEditable
     @AppStorage("alwaysAllowServerConversionUpload") private var alwaysAllowServerConversionUpload = false
+    @AppStorage("alwaysAllowThirdPartyConversion") private var alwaysAllowThirdPartyConversion = false
     @State private var conversionErrorMessage: String? = nil
     @State private var showConversionError = false
     @AppStorage("useLibreOfficeEngine") private var useLibreOfficeEngine = false
@@ -292,7 +293,7 @@ private struct ConvertFlowView: View {
                 Button("Convert") {
                     startConversion()
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryActionStyle()
                 .tint(Color("Primary"))
                 .disabled(selectedId == nil || isConverting)
             }
@@ -350,7 +351,11 @@ private struct ConvertFlowView: View {
                 performConversion(for: doc, mode: mode)
             }
             Button("Always Allow") {
-                alwaysAllowServerConversionUpload = true
+                if usesThirdPartyConversion(from: conversionFormatFromDocumentType(doc.type), to: targetFormat) {
+                    alwaysAllowThirdPartyConversion = true
+                } else {
+                    alwaysAllowServerConversionUpload = true
+                }
                 let mode = pendingConsentMode
                 pendingConsentDocument = nil
                 performConversion(for: doc, mode: mode)
@@ -358,12 +363,13 @@ private struct ConvertFlowView: View {
             Button("Cancel", role: .cancel) {
                 pendingConsentDocument = nil
             }
-        } message: { _ in
+        } message: { doc in
             Text(
-                "This file will be securely uploaded to the conversion server for processing.\n\n" +
-                "\(ConversionPrivacyPolicy.uploadedDataDescription)\n" +
-                "\(ConversionPrivacyPolicy.serverRetentionDescription)\n" +
-                "\(ConversionPrivacyPolicy.authScopeDescription)"
+                "This file will be sent over an encrypted connection to our conversion server. " +
+                "The server is set to delete it right after the conversion." +
+                (usesThirdPartyConversion(from: conversionFormatFromDocumentType(doc.type), to: targetFormat)
+                    ? "\n\nFor this conversion our server passes the file to \(thirdPartyConverters). To never allow that, turn on Privacy-preserving mode in Preferences."
+                    : "")
             )
         }
         .alert("Conversion Failed", isPresented: $showConversionError) {
@@ -403,7 +409,14 @@ private struct ConvertFlowView: View {
         let sourceFormat = conversionFormatFromDocumentType(document.type)
         let needsUpload = requiresServerUpload(sourceFormat: sourceFormat, targetFormat: targetFormat, mode: mode)
         AppLogger.conversion.debug("requestConsentOrConvert: needsServerUpload=\(needsUpload) alwaysAllow=\(alwaysAllowServerConversionUpload) libreOfficeMode=\(useLibreOfficeEngine)")
-        if needsUpload, !alwaysAllowServerConversionUpload, !useLibreOfficeEngine {
+        let thirdParty = needsUpload && usesThirdPartyConversion(from: sourceFormat, to: targetFormat)
+        if thirdParty, useLibreOfficeEngine {
+            conversionErrorMessage = thirdPartyConversionBlockedMessage
+            showConversionError = true
+            return
+        }
+        let allowed = thirdParty ? alwaysAllowThirdPartyConversion : (alwaysAllowServerConversionUpload || useLibreOfficeEngine)
+        if needsUpload, !allowed {
             AppLogger.conversion.debug("requestConsentOrConvert: showing consent alert")
             pendingConsentDocument = document
             pendingConsentMode = mode

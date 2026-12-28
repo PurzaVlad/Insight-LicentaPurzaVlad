@@ -176,6 +176,8 @@ struct DocumentGridItemView: View {
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .onTapGesture {
             if isSelectionMode {
                 onSelectToggle()
@@ -306,8 +308,11 @@ private struct SelectionTapModifier: ViewModifier {
     func body(content: Content) -> some View {
         if usesNativeSelection {
             content
+                .accessibilityElement(children: .combine)
         } else {
             content
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
                 .onTapGesture {
                     if isSelectionMode {
                         onSelectToggle()
@@ -367,12 +372,6 @@ struct FolderDropDelegate: DropDelegate {
             }
         }
         return true
-    }
-}
-
-struct SettingsSheetBackgroundModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        content.presentationBackground(.regularMaterial)
     }
 }
 
@@ -514,6 +513,8 @@ struct FolderGridItemView: View {
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .onTapGesture {
             if isSelectionMode {
                 onSelectToggle()

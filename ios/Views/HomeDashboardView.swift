@@ -58,7 +58,7 @@ struct HomeDashboardView: View {
             SettingsView()
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
-                .modifier(SettingsSheetBackgroundModifier())
+                .legacySheetMaterial()
         }
         .alert("Camera Access Needed", isPresented: $showingCameraPermissionAlert) {
             Button("Open Settings") {
@@ -215,6 +215,8 @@ struct HomeDashboardView: View {
                     }
                     .padding(.vertical, 2)
                 }
+                // Cards slide under the screen edge instead of being cut at the margin.
+                .scrollClipDisabled()
             }
         }
     }
@@ -377,12 +379,12 @@ struct HomeDashboardView: View {
                 .foregroundColor(.secondary)
             HStack(spacing: 2) {
                 Button("Scan Document") { startScan() }
-                    .buttonStyle(.borderedProminent)
+                    .primaryActionStyle()
                 Text("or")
                     .foregroundColor(.secondary)
                     .padding(.horizontal)
                 Button("Import Files") { showingDocumentPicker = true }
-                    .buttonStyle(.borderedProminent)
+                    .primaryActionStyle()
             }
             Text("to get started")
                 .foregroundColor(.secondary)

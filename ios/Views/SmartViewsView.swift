@@ -234,7 +234,7 @@ struct SmartViewsListView: View {
             SettingsView()
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
-                .modifier(SettingsSheetBackgroundModifier())
+                .legacySheetMaterial()
         }
         .sheet(item: $importBatchResult) { batch in
             ImportReviewView(result: batch)
@@ -507,13 +507,13 @@ struct SmartViewsListView: View {
 
             HStack(spacing: 2) {
                 Button("Scan Document") { startScan() }
-                    .buttonStyle(.borderedProminent)
+                    .primaryActionStyle()
                 Text("or")
                     .font(.body)
                     .foregroundColor(.secondary)
                     .padding(.horizontal)
                 Button("Import Files") { showingDocumentPicker = true }
-                    .buttonStyle(.borderedProminent)
+                    .primaryActionStyle()
             }
             Text("to get started")
                 .font(.body)

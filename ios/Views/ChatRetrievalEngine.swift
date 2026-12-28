@@ -221,6 +221,59 @@ extension NativeChatView {
         Set(retrievalTokenArray(text))
     }
 
+    private func differsByOneEdit(_ lhs: [UInt8], _ rhs: [UInt8]) -> Bool {
+        guard abs(lhs.count - rhs.count) <= 1 else { return false }
+        let sharedPrefix = zip(lhs, rhs).prefix { $0 == $1 }.count
+        let shorterLength = min(lhs.count, rhs.count)
+        if sharedPrefix == shorterLength { return lhs.count != rhs.count }
+
+        if lhs.count < rhs.count {
+            return lhs[sharedPrefix...].elementsEqual(rhs[(sharedPrefix + 1)...])
+        }
+        if rhs.count < lhs.count {
+            return lhs[(sharedPrefix + 1)...].elementsEqual(rhs[sharedPrefix...])
+        }
+        if lhs[(sharedPrefix + 1)...].elementsEqual(rhs[(sharedPrefix + 1)...]) {
+            return true
+        }
+        let next = sharedPrefix + 1
+        return next < lhs.count
+            && lhs[sharedPrefix] == rhs[next]
+            && lhs[next] == rhs[sharedPrefix]
+            && lhs[(next + 1)...].elementsEqual(rhs[(next + 1)...])
+    }
+
+    func typoExpansionTokens(question: String, documentFrequency: [String: Int]) -> Set<String> {
+        // Keep identifiers exact and only add unambiguous English spelling candidates.
+        // Bound the number of lookups even when the question contains pasted text.
+        var seen = Set<String>()
+        let missingWords = retrievalTokenArray(question).filter { token in
+            documentFrequency[token] == nil
+                && (5...24).contains(token.utf8.count)
+                && token.utf8.allSatisfy { (97...122).contains($0) }
+                && seen.insert(token).inserted
+        }.prefix(6).map { Array($0.utf8) }
+        guard !missingWords.isEmpty else { return [] }
+
+        var matches: [Int: String] = [:]
+        var ambiguous = Set<Int>()
+        for token in documentFrequency.keys {
+            let length = token.utf8.count
+            guard missingWords.contains(where: { abs($0.count - length) <= 1 }),
+                  token.utf8.allSatisfy({ (97...122).contains($0) }) else { continue }
+            let bytes = Array(token.utf8)
+            for (index, word) in missingWords.enumerated() where !ambiguous.contains(index) {
+                if differsByOneEdit(word, bytes) {
+                    if matches.updateValue(token, forKey: index) != nil {
+                        ambiguous.insert(index)
+                        matches.removeValue(forKey: index)
+                    }
+                }
+            }
+        }
+        return Set(matches.values)
+    }
+
     func normalizedForTrigrams(_ text: String) -> String {
         cleanLine(text)
             .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
@@ -264,11 +317,9 @@ extension NativeChatView {
     }
 
     struct ChunkLexicalFeatures {
-        let tokens: [String]
         let tokenSet: Set<String>
         let termFreq: [String: Int]
         let length: Int
-        let trigrams: Set<String>
     }
 
     func buildChunkLexicalFeatures(for text: String) -> ChunkLexicalFeatures {
@@ -278,16 +329,15 @@ extension NativeChatView {
             termFreq[token, default: 0] += 1
         }
         return ChunkLexicalFeatures(
-            tokens: tokens,
-            tokenSet: Set(tokens),
+            tokenSet: Set(termFreq.keys),
             termFreq: termFreq,
-            length: max(1, tokens.count),
-            trigrams: characterTrigrams(for: text)
+            length: max(1, tokens.count)
         )
     }
 
     func bm25Score(
         queryTokens: Set<String>,
+        typoTokens: Set<String> = [],
         termFreq: [String: Int],
         docLength: Int,
         documentFrequency: [String: Int],
@@ -308,7 +358,8 @@ extension NativeChatView {
             let idf = log(1.0 + ((n - df + 0.5) / (df + 0.5)))
             let denominator = tf + k1 * (1.0 - b + b * (Double(docLength) / avgdl))
             if denominator > 0 {
-                score += idf * ((tf * (k1 + 1.0)) / denominator)
+                let weight = typoTokens.contains(token) ? 0.65 : 1.0
+                score += weight * idf * ((tf * (k1 + 1.0)) / denominator)
             }
         }
 
@@ -755,11 +806,15 @@ extension NativeChatView {
 
         let totalDocs = rankedCandidates.count
         let averageDocLength = totalDocs == 0 ? 1.0 : Double(totalTokenCount) / Double(totalDocs)
+        let typoTokens = typoExpansionTokens(question: question, documentFrequency: documentFrequency)
+            .subtracting(questionTokens)
+        let rankingTokens = questionTokens.union(typoTokens)
         var bm25ByChunkId: [UUID: Double] = [:]
         var maxBM25 = 0.0
         for candidate in rankedCandidates {
             let rawBM25 = bm25Score(
-                queryTokens: questionTokens,
+                queryTokens: rankingTokens,
+                typoTokens: typoTokens,
                 termFreq: candidate.features.termFreq,
                 docLength: candidate.features.length,
                 documentFrequency: documentFrequency,
@@ -782,7 +837,11 @@ extension NativeChatView {
             // Calculate exact match score
             let exact = exactMatchScores(exactTokens: exactTokens, phrases: phrases, text: chunk.text)
             let combinedExactMatch = max(exact.exactToken, exact.phrase, exact.numeric)
-            
+
+            let isRecentDocument = applyLastDocumentBias && (preferredDocumentId == doc.id)
+            // A date or currency symbol alone does not make an unrelated passage evidence.
+            guard normalizedBM25 > 0 || combinedExactMatch > 0 || isRecentDocument else { continue }
+
             let domainScore = scorer.score(
                 normalizedBM25: normalizedBM25,
                 exactMatchScore: combinedExactMatch,
@@ -791,7 +850,6 @@ extension NativeChatView {
             )
             
             // Add recency boost
-            let isRecentDocument = applyLastDocumentBias && (preferredDocumentId == doc.id)
             let recencyScore = isRecentDocument ? 1.0 : 0.0
             let finalScore = domainScore + (recencyWeight * recencyScore)
             
@@ -1021,7 +1079,9 @@ extension NativeChatView {
                 allRankedHits: []
             )
         }
-        let candidateDocs = anchorFilteredDocuments(question: question, docs: allDocs)
+        // Rank every searchable chunk. A prefix sample can miss names on later pages,
+        // especially if a different document matches a generic word from the question.
+        let candidateDocs = allDocs
 
         let hits = rankedChunkHits(
             question: question,
@@ -1530,8 +1590,13 @@ extension NativeChatView {
         """
     }
 
+    /// The conversation before the question being answered, which `messages` already ends with.
+    var earlierMessages: ArraySlice<ChatMessage> {
+        messages.last?.role == "user" ? messages.dropLast() : messages[...]
+    }
+
     func buildConversationHistoryBlock() -> String {
-        let prior = messages.filter { $0.role == "user" || $0.role == "assistant" }
+        let prior = earlierMessages.filter { $0.role == "user" || $0.role == "assistant" }
         guard prior.count >= 2 else { return "" }
         let turns = prior.suffix(8) // up to 4 user+assistant pairs
         var lines = "\n\nCONVERSATION_HISTORY:\n"
@@ -1560,7 +1625,7 @@ extension NativeChatView {
                 docOrder.append(docId)
                 byDoc[docId] = []
             }
-            let text = trimToCharBudget(normalizeSpacedLetters(hit.chunk.text), maxChars: 420)
+            let text = normalizeSpacedLetters(hit.chunk.text)
             byDoc[docId]?.append(text)
         }
 
@@ -1736,35 +1801,14 @@ extension NativeChatView {
     }
 
     func analyzeQueryIntent(edgeAI: EdgeAI, question: String, recentContext: String) async throws -> QueryAnalysis? {
+        // Instructions and the enforced JSON shape are ANALYSIS_* in src/llm/requests.ts.
         let analysisPrompt = """
-        Analyze this user query and return ONLY valid JSON (no markdown, no explanation).
-
-        Recent conversation:
+        <<<ANALYSIS_REQUEST>>>
+        RECENT CONVERSATION:
         \(recentContext)
 
-        Current query: "\(question)"
-
-        Return JSON with this exact structure:
-        {
-          "intent": "ask_doc_fact" | "followup_clarification" | "challenge_dispute" | "smalltalk" | "new_topic",
-          "rewritten_query": "standalone version of the query",
-          "focus_terms": ["term1", "term2"],
-          "soft_expansions": ["synonym1", "paraphrase1"],
-          "language": "en",
-          "needs_previous_doc_bias": false,
-          "expected_answer_type": "paragraph",
-          "must_not_answer": false
-        }
-
-        Rules:
-        - "rewritten_query": Rewrite the current query as a STANDALONE search query that includes all necessary context from the conversation. If the user says "and when was it signed?" after asking about a document, rewrite as "When was the document signed?". If the query is already standalone, copy it as-is.
-        - "intent": "challenge_dispute" if questioning previous answer; "followup_clarification" if refining previous question; "smalltalk" if greeting; "new_topic" if unrelated to conversation; else "ask_doc_fact"
-        - "focus_terms": 2-6 key search tokens (entities, proper nouns, numbers)
-        - "soft_expansions": 1-4 synonyms (e.g., "EU" → "European Union")
-        - "needs_previous_doc_bias": true only for direct follow-ups about the same document
-        - "must_not_answer": true only for "that's wrong" / "check again" type challenges
-
-        Return ONLY the JSON object.
+        CURRENT QUERY:
+        \(question)
         """
 
         let response = try await callLLM(edgeAI: edgeAI, prompt: analysisPrompt)
@@ -1777,23 +1821,17 @@ extension NativeChatView {
             let extractedRange = jsonStart.lowerBound..<jsonEnd.upperBound
             jsonString = String(response[extractedRange])
         } else {
-            print("[QueryAnalysis] Failed to extract JSON from response: \(response.prefix(200))")
             return nil
         }
 
         guard let jsonData = jsonString.data(using: .utf8) else {
-            print("[QueryAnalysis] Failed to convert JSON string to data")
             return nil
         }
 
         do {
             let analysis = try JSONDecoder().decode(QueryAnalysis.self, from: jsonData)
-            print("[QueryAnalysis] Intent: \(analysis.intent), Rewritten: \(analysis.rewrittenQuery)")
-            print("[QueryAnalysis] Focus: \(analysis.focusTerms.joined(separator: ", "))")
-            print("[QueryAnalysis] Expansions: \(analysis.softExpansions.joined(separator: ", "))")
             return analysis
         } catch {
-            print("[QueryAnalysis] JSON decode failed: \(error)")
             return nil
         }
     }
@@ -1808,13 +1846,21 @@ extension NativeChatView {
             : documentManager.conversationEligibleDocuments().count
 
         // STEP 1: LLM-based query analysis (before heuristics)
-        let recentContext = messages.suffix(3).map { "\($0.role): \($0.text)" }.joined(separator: "\n")
-        let queryAnalysis: QueryAnalysis?
+        let recentContext = earlierMessages.suffix(4).map { "\($0.role): \($0.text.prefix(300))" }.joined(separator: "\n")
+        var queryAnalysis: QueryAnalysis?
 
+        // The analysis costs a full extra generation before the answer can start. Its main job is
+        // to resolve references to earlier turns, so the first question of a chat goes without it.
+        let hasThreadHistory = earlierMessages.contains { $0.role == "assistant" } && earlierMessages.contains { $0.role == "user" }
         let needsLLMAnalysis: Bool = {
+            guard hasThreadHistory else { return false }
             let wordCount = question.split(separator: " ").count
-            if wordCount >= 8 { return true }
+            // Very short questions ("and the deposit?", "why?") lean on what was said before.
+            if wordCount >= 8 || wordCount <= 4 { return true }
             let lower = question.lowercased()
+            if ["and ", "but ", "so ", "what about", "how about", "why "].contains(where: { lower.hasPrefix($0) }) {
+                return true
+            }
             let pronounPatterns = [#"\bit\b"#, #"\bthey\b"#, #"\bthis\b"#, #"\bthat\b"#,
                                    #"\bits\b"#, #"\bhe\b"#, #"\bshe\b"#, #"\bthem\b"#, #"\btheir\b"#]
             if pronounPatterns.contains(where: { (try? NSRegularExpression(pattern: $0))?.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)) != nil }) {
@@ -1828,6 +1874,8 @@ extension NativeChatView {
                 ? try await analyzeQueryIntent(edgeAI: edgeAI, question: question, recentContext: recentContext)
                 : nil
         } catch {
+            // The user pressed stop: don't go on to generate an answer nobody will see.
+            if error.localizedDescription == "CANCELLED" { throw error }
             AppLogger.ui.warning("Query intent analysis failed: \(error.localizedDescription)")
             queryAnalysis = nil
         }
@@ -1835,11 +1883,9 @@ extension NativeChatView {
         // STEP 2: Detect challenge/dispute — but don't skip retrieval.
         // Instead, proceed with retrieval using the rewritten query and use
         // an exploratory prompt that shows what was found.
-        let isChallengeDispute = queryAnalysis?.intent == "challenge_dispute" || queryAnalysis?.mustNotAnswer == true || isChallenge(question) || isMetaDispute(question)
+        let isChallengeDispute = queryAnalysis?.intent == "challenge_dispute" || isChallenge(question) || isMetaDispute(question)
 
         // STEP 3: Use LLM-rewritten query for retrieval (replaces old anaphora/thread-anchor heuristics)
-        let hasThreadHistory = messages.contains { $0.role == "assistant" } && messages.contains { $0.role == "user" }
-
         // The rewritten query is the standalone search query from the LLM analysis.
         // For new_topic intent, always use the raw question — the rewrite can contaminate
         // retrieval with prior-turn terms and pull the same chunks for different subjects.
@@ -1848,10 +1894,8 @@ extension NativeChatView {
         let isNewTopic = queryAnalysis?.intent == "new_topic"
         if !isNewTopic, let rewritten = queryAnalysis?.rewrittenQuery, !rewritten.isEmpty {
             effectiveQuestion = rewritten
-            print("[QueryRewrite] Using LLM rewrite: \(rewritten)")
         } else if isNewTopic {
             effectiveQuestion = question
-            print("[QueryRewrite] New topic — using raw question")
         } else {
             // Heuristic fallback: thread anchor for short follow-ups
             let anchorFollowUp = isAnaphoraFollowUp(question) ||
@@ -1862,7 +1906,6 @@ extension NativeChatView {
             } else {
                 effectiveQuestion = question
             }
-            print("[QueryRewrite] Using heuristic fallback: \(effectiveQuestion.prefix(120))")
         }
 
         // Check for smalltalk via analysis
@@ -1900,7 +1943,7 @@ extension NativeChatView {
             applyLastDocumentBias: applyLastDocumentBias,
             queryAnalysis: queryAnalysis
         )
-        let selection = retrySelectionWithExpandedQueryIfNeeded(
+        var selection = retrySelectionWithExpandedQueryIfNeeded(
             question: effectiveQuestion,
             allDocs: allDocs,
             preferredDocumentId: sessionState.lastReferencedDocumentId,
@@ -1908,6 +1951,26 @@ extension NativeChatView {
             currentSelection: initialSelection,
             queryAnalysis: queryAnalysis
         )
+
+        // Nothing matched the user's own words: now the model's synonyms are worth the wait.
+        if selection.selectedHits.isEmpty, selection.allRankedHits.isEmpty, queryAnalysis == nil, !allDocs.isEmpty {
+            do {
+                queryAnalysis = try await analyzeQueryIntent(edgeAI: edgeAI, question: question, recentContext: recentContext)
+            } catch {
+                if error.localizedDescription == "CANCELLED" { throw error }
+                AppLogger.ui.warning("Query expansion failed: \(error.localizedDescription)")
+            }
+            if let queryAnalysis {
+                selection = retrySelectionWithExpandedQueryIfNeeded(
+                    question: effectiveQuestion,
+                    allDocs: allDocs,
+                    preferredDocumentId: sessionState.lastReferencedDocumentId,
+                    applyLastDocumentBias: applyLastDocumentBias,
+                    currentSelection: selection,
+                    queryAnalysis: queryAnalysis
+                )
+            }
+        }
 
         logRetrievalTrace(
             question: effectiveQuestion,
@@ -1955,7 +2018,7 @@ extension NativeChatView {
                 result[hit.document.id] = max(result[hit.document.id] ?? 0, max(hit.finalScore, 0.0001))
             }
         } else {
-            return ChatLLMResult(reply: "Not specified in the documents.", primaryDocument: nil, rewrittenQuery: queryAnalysis?.rewrittenQuery)
+            return ChatLLMResult(reply: "I couldn't find a passage that matches your question.", primaryDocument: nil, rewrittenQuery: queryAnalysis?.rewrittenQuery)
         }
 
         // Always show the user's original question to the model — effectiveQuestion is for retrieval only.

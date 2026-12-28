@@ -60,7 +60,6 @@ struct Document: Identifiable, Codable, Hashable, Equatable {
         content: String,
         summary: String,
         ocrPages: [OCRPage]? = nil,
-        ocrChunks: [OCRChunk]? = nil,
         category: DocumentCategory = .general,
         keywordsResume: String = "",
         tags: [String] = [],
@@ -81,12 +80,7 @@ struct Document: Identifiable, Codable, Hashable, Equatable {
         self.content = content
         self.summary = summary
         self.ocrPages = ocrPages
-        self.ocrChunks = Self.buildOCRChunks(
-            documentId: id,
-            content: content,
-            ocrPages: ocrPages,
-            provided: ocrChunks
-        )
+        self.ocrChunks = Self.buildOCRChunks(documentId: id, content: content, ocrPages: ocrPages)
         self.category = category
         self.keywordsResume = keywordsResume
         self.tags = tags
@@ -109,7 +103,6 @@ struct Document: Identifiable, Codable, Hashable, Equatable {
         case content
         case summary
         case ocrPages
-        case ocrChunks
         case category
         case keywordsResume
         case tags
@@ -133,13 +126,8 @@ struct Document: Identifiable, Codable, Hashable, Equatable {
         content = try container.decode(String.self, forKey: .content)
         summary = try container.decode(String.self, forKey: .summary)
         ocrPages = try container.decodeIfPresent([OCRPage].self, forKey: .ocrPages)
-        let decodedChunks = try container.decodeIfPresent([OCRChunk].self, forKey: .ocrChunks)
-        ocrChunks = Self.buildOCRChunks(
-            documentId: id,
-            content: content,
-            ocrPages: ocrPages,
-            provided: decodedChunks
-        )
+        // Rebuilt from the text instead of stored, so better splitting also reaches older documents.
+        ocrChunks = Self.buildOCRChunks(documentId: id, content: content, ocrPages: ocrPages)
         category = try container.decode(DocumentCategory.self, forKey: .category)
         keywordsResume = try container.decodeIfPresent(String.self, forKey: .keywordsResume) ?? ""
         tags = try container.decodeIfPresent([String].self, forKey: .tags) ?? []
@@ -163,7 +151,6 @@ struct Document: Identifiable, Codable, Hashable, Equatable {
         try container.encode(content, forKey: .content)
         try container.encode(summary, forKey: .summary)
         try container.encodeIfPresent(ocrPages, forKey: .ocrPages)
-        try container.encode(ocrChunks, forKey: .ocrChunks)
         try container.encode(category, forKey: .category)
         try container.encode(keywordsResume, forKey: .keywordsResume)
         try container.encode(tags, forKey: .tags)
@@ -180,157 +167,24 @@ struct Document: Identifiable, Codable, Hashable, Equatable {
         // Binary data is stored on disk via FileStorageService, not in JSON
     }
 
-    private static func buildOCRChunks(
-        documentId: UUID,
-        content: String,
-        ocrPages: [OCRPage]?,
-        provided: [OCRChunk]?
-    ) -> [OCRChunk] {
-        if let provided, !provided.isEmpty, providedOCRChunksAreValid(provided, for: ocrPages) {
-            return provided.map { chunk in
-                OCRChunk(
-                    chunkId: chunk.chunkId,
-                    documentId: chunk.documentId,
-                    pageNumber: chunk.pageNumber,
-                    text: chunkTextWithPagePrefix(pageNumber: chunk.pageNumber, text: chunk.text)
-                )
-            }
-        }
-
+    private static func buildOCRChunks(documentId: UUID, content: String, ocrPages: [OCRPage]?) -> [OCRChunk] {
         var out: [OCRChunk] = []
-        if let pages = ocrPages, !pages.isEmpty {
-            for page in pages {
-                let blocks = page.blocks.sorted { $0.order < $1.order }
-                let joined = blocks.map { $0.text }.joined(separator: " ")
-                let text = normalizeOCRWhitespace(joined)
-                if text.isEmpty { continue }
-                let chunks = splitTextIntoChunks(text, chunkSize: 600, overlap: 60)
-                for chunk in chunks {
-                    out.append(
-                        OCRChunk(
-                            documentId: documentId,
-                            pageNumber: page.pageIndex + 1,
-                            text: chunkTextWithPagePrefix(pageNumber: page.pageIndex + 1, text: chunk)
-                        )
-                    )
-                }
-            }
-            if !out.isEmpty { return out }
-        }
-
-        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return [] }
-        let fallbackChunks = splitTextIntoChunks(trimmed, chunkSize: 600, overlap: 60)
-        for chunk in fallbackChunks where !chunk.isEmpty {
-            out.append(OCRChunk(documentId: documentId, pageNumber: nil, text: chunk))
-        }
-
-        return out
-    }
-
-    private static func providedOCRChunksAreValid(_ provided: [OCRChunk], for ocrPages: [OCRPage]?) -> Bool {
-        guard let pages = ocrPages, pages.count >= 2 else {
-            return true
-        }
-
-        let pageCount = pages.count
-        let minCoverage = Int(ceil(Double(pageCount) * 0.8))
-        let providedPageNumbers = provided.compactMap(\.pageNumber)
-        let uniqueProvidedPages = Set(providedPageNumbers)
-        let countCoverageOK =
-            uniqueProvidedPages.count >= pageCount ||
-            uniqueProvidedPages.count >= minCoverage
-        let hasSpread = !providedPageNumbers.isEmpty && uniqueProvidedPages.count >= 2
-
-        return countCoverageOK && hasSpread
-    }
-
-    private static func normalizeOCRWhitespace(_ text: String) -> String {
-        text
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static func chunkTextWithPagePrefix(pageNumber: Int?, text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let pageNumber, pageNumber > 0 else { return trimmed }
-        if trimmed.lowercased().hasPrefix("[page \(pageNumber)]") { return trimmed }
-        return "[Page \(pageNumber)] \(trimmed)"
-    }
-
-    private static func splitTextIntoChunks(_ text: String, chunkSize: Int, overlap: Int) -> [String] {
-        if text.isEmpty { return [] }
-
-        // Split into sentences first (preserving sentence terminators)
-        let sentences = splitIntoSentences(text)
-        if sentences.isEmpty { return [text] }
-
-        var chunks: [String] = []
-        var currentChunk = ""
-        var currentSentences: [String] = []
-
-        for sentence in sentences {
-            let wouldExceed = currentChunk.count + sentence.count + 1 > chunkSize
-
-            if wouldExceed && !currentChunk.isEmpty {
-                chunks.append(currentChunk.trimmingCharacters(in: .whitespacesAndNewlines))
-
-                // Build overlap from trailing sentences of previous chunk
-                var overlapText = ""
-                for s in currentSentences.reversed() {
-                    let candidate = s + " " + overlapText
-                    if candidate.count > overlap { break }
-                    overlapText = candidate
-                }
-                overlapText = overlapText.trimmingCharacters(in: .whitespacesAndNewlines)
-
-                currentChunk = overlapText.isEmpty ? sentence : overlapText + " " + sentence
-                currentSentences = overlapText.isEmpty ? [sentence] : [overlapText, sentence]
-            } else {
-                currentChunk += (currentChunk.isEmpty ? "" : " ") + sentence
-                currentSentences.append(sentence)
+        for page in ocrPages ?? [] {
+            // One block per line: rows of an invoice or a form stay apart.
+            let text = page.blocks.sorted { $0.order < $1.order }.map(\.text).joined(separator: "\n")
+            for chunk in TextChunker.chunks(of: text) {
+                out.append(OCRChunk(
+                    documentId: documentId,
+                    pageNumber: page.pageIndex + 1,
+                    text: "[Page \(page.pageIndex + 1)] \(chunk)"
+                ))
             }
         }
+        if !out.isEmpty { return out }
 
-        if !currentChunk.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            chunks.append(currentChunk.trimmingCharacters(in: .whitespacesAndNewlines))
+        return TextChunker.chunks(of: content).map {
+            OCRChunk(documentId: documentId, pageNumber: nil, text: $0)
         }
-
-        return chunks.isEmpty ? [text] : chunks
-    }
-
-    /// Split text into sentences, preserving terminators and paragraph structure.
-    private static func splitIntoSentences(_ text: String) -> [String] {
-        // Split on paragraph boundaries first, then on sentence boundaries within paragraphs
-        let paragraphs = text.components(separatedBy: "\n\n")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        var sentences: [String] = []
-        let sentencePattern = #"[^.!?\n]+[.!?]*"#
-
-        for paragraph in paragraphs {
-            // Try regex-based sentence splitting
-            if let regex = try? NSRegularExpression(pattern: sentencePattern) {
-                let nsRange = NSRange(paragraph.startIndex..<paragraph.endIndex, in: paragraph)
-                let matches = regex.matches(in: paragraph, range: nsRange)
-                for match in matches {
-                    if let range = Range(match.range, in: paragraph) {
-                        let sentence = String(paragraph[range]).trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !sentence.isEmpty {
-                            sentences.append(sentence)
-                        }
-                    }
-                }
-            }
-
-            // If regex didn't produce results, use the paragraph as-is
-            if sentences.isEmpty || sentences.last == nil {
-                sentences.append(paragraph)
-            }
-        }
-
-        return sentences
     }
 
     // MARK: - Update Helpers
@@ -572,7 +426,8 @@ struct ProposedSubfolder: Codable {
 struct FolderSplitJSON: Codable {
     struct SubfolderEntry: Codable {
         let name: String
-        let docs: [String]
+        /// 1-based positions in the document list sent with the prompt.
+        let docs: [Int]
     }
     let subfolders: [SubfolderEntry]
 }

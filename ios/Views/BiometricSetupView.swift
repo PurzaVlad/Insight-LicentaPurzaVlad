@@ -25,7 +25,7 @@ struct BiometricSetupView: View {
                 VStack(spacing: 24) {
                     Text("Add an extra layer of security to your documents. You can change these in Settings at any time.")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal)
 
@@ -67,7 +67,7 @@ struct BiometricSetupView: View {
                             .fontWeight(.semibold)
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .primaryActionStyle()
                     .controlSize(.large)
                     .disabled(!passcodeDone)
                     .padding(.horizontal)
@@ -82,7 +82,7 @@ struct BiometricSetupView: View {
                     Button("Sign out") {
                         authService.signOut()
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
                 }
             }
         }

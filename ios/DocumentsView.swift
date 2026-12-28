@@ -272,6 +272,7 @@ struct DocumentsView: View {
         } label: {
             Image(systemName: "arrow.up.arrow.down")
                 .font(.system(size: 16, weight: .semibold))
+                .accessibilityLabel("Sort")
         }
     }
 
@@ -286,7 +287,7 @@ struct DocumentsView: View {
                 Button("Scan Document") {
                     startScan()
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryActionStyle()
               
                 Text("or")
                     .font(.body)
@@ -297,7 +298,7 @@ struct DocumentsView: View {
                 Button("Import Files") {
                     showingDocumentPicker = true
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryActionStyle()
             }
 
             Text("to get started")
@@ -596,8 +597,8 @@ struct DocumentsView: View {
 
     private var processingOverlayView: some View {
         ZStack {
-            Rectangle()
-                .fill(.ultraThinMaterial)
+            Color.black.opacity(0.15)
+                .ignoresSafeArea()
             VStack(spacing: 16) {
                 ProgressView()
                     .scaleEffect(1.5)
@@ -605,6 +606,8 @@ struct DocumentsView: View {
                     .font(.headline)
                     .foregroundColor(.primary)
             }
+            .padding(28)
+            .floatingPanel(cornerRadius: 28)
         }
     }
 
@@ -819,7 +822,7 @@ struct DocumentsView: View {
                 SettingsView()
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
-                    .modifier(SettingsSheetBackgroundModifier())
+                    .legacySheetMaterial()
             }
             .sheet(isPresented: $showingSmartViews) {
                 SmartViewsListView(

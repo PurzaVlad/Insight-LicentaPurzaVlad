@@ -18,9 +18,17 @@ RCT_EXTERN_METHOD(rejectRequest:(NSString *)requestId
 RCT_EXTERN_METHOD(getModelConsentState:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
+RCT_EXTERN_METHOD(isMeteredConnection:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
 RCT_EXTERN_METHOD(setModelReady:(BOOL)ready)
 
 RCT_EXTERN_METHOD(setDownloadProgress:(double)progress)
+
+RCT_EXTERN_METHOD(setModelPhase:(NSString *)phase
+                  message:(NSString *)message)
+
+RCT_EXTERN_METHOD(excludeFromBackup:(NSString *)path)
 
 @end
 

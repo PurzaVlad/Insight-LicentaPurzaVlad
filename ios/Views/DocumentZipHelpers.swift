@@ -182,7 +182,7 @@ struct ProtectedPDFUnlockSheet: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(isUnlocking ? "Unlocking..." : "Unlock") { onUnlock() }
-                        .buttonStyle(.borderedProminent)
+                        .primaryActionStyle()
                         .tint(Color("Primary"))
                         .disabled(password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isUnlocking)
                 }

@@ -9,6 +9,7 @@ struct LoginView: View {
     @State private var isRegistering = false
     @State private var isLoading = false
     @State private var errorMessage: String? = nil
+    @State private var resetSentTo: String?
 
     private static let specialChars = CharacterSet(charactersIn: "!@#$%^&*()_+-=[]{}|;':\",./<>?~`")
 
@@ -81,7 +82,7 @@ struct LoginView: View {
                                     .frame(maxWidth: .infinity)
                             }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .primaryActionStyle()
                         .controlSize(.large)
                         .disabled(isLoading)
 
@@ -94,7 +95,7 @@ struct LoginView: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Text(isRegistering ? "Already have an account?" : "Don't have an account?")
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Color.secondary)
                                 Text(isRegistering ? "Sign In" : "Register")
                                     .foregroundStyle(Color("Primary"))
                             }
@@ -103,12 +104,20 @@ struct LoginView: View {
                     }
                     .padding(.horizontal)
 
+                    if !isRegistering {
+                        Button("Forgot password?") {
+                            Task { await sendPasswordReset() }
+                        }
+                        .font(.subheadline)
+                        .disabled(isLoading)
+                    }
+
                     // MARK: Divider
                     HStack(spacing: 12) {
                         Rectangle().fill(Color(.separator)).frame(height: 0.5)
                         Text("or")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                         Rectangle().fill(Color(.separator)).frame(height: 0.5)
                     }
                     .padding(.horizontal)
@@ -123,6 +132,7 @@ struct LoginView: View {
                                 .scaledToFit()
                                 .frame(width: 48, height: 48)
                                 .shadow(color: .black.opacity(0.15), radius: 6, x: 0, y: 3)
+                                .accessibilityLabel("Sign in with Google")
                         }
                         .disabled(isLoading)
 
@@ -138,6 +148,8 @@ struct LoginView: View {
                             }
                             .frame(width: 48, height: 48)
                             .shadow(color: .black.opacity(0.15), radius: 6, x: 0, y: 3)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Sign in with Apple")
                         }
                         .disabled(isLoading)
                     }
@@ -149,7 +161,7 @@ struct LoginView: View {
                     } label: {
                         Text("Continue as Guest")
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                     }
                     .disabled(isLoading)
                     .padding(.bottom, 8)
@@ -159,6 +171,14 @@ struct LoginView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle(isRegistering ? "Create Account" : "Sign In")
             .navigationBarTitleDisplayMode(.large)
+            .alert("Check Your Email", isPresented: Binding(
+                get: { resetSentTo != nil },
+                set: { if !$0 { resetSentTo = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("If \(resetSentTo ?? "") has an account, a link to choose a new password is on its way.")
+            }
         }
     }
 
@@ -201,9 +221,26 @@ struct LoginView: View {
         isLoading = false
     }
 
+    private func sendPasswordReset() async {
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidEmail(trimmedEmail) else {
+            errorMessage = "Enter your email above first, then tap Forgot password."
+            return
+        }
+        isLoading = true
+        errorMessage = nil
+        do {
+            try await authService.sendPasswordReset(email: trimmedEmail)
+            resetSentTo = trimmedEmail
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+
     private func signInWithGoogle() async {
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-              let root = scene.windows.first?.rootViewController else { return }
+              let root = scene.keyWindow?.topViewController else { return }
         isLoading = true
         errorMessage = nil
         do {
@@ -216,7 +253,7 @@ struct LoginView: View {
 
     private func signInWithApple() async {
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-              let window = scene.windows.first else { return }
+              let window = scene.keyWindow else { return }
         isLoading = true
         errorMessage = nil
         do {

@@ -23,7 +23,7 @@ struct WelcomeView: View {
 
                     Text("Your AI document assistant")
                         .font(.body)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 32)
                 }
@@ -39,7 +39,7 @@ struct WelcomeView: View {
                         .fontWeight(.semibold)
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryActionStyle()
                 .tint(Color("Primary"))
                 .controlSize(.large)
                 .padding(.horizontal)

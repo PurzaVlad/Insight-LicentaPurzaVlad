@@ -13,6 +13,7 @@ enum AppConstants {
 
     enum UserDefaultsKeys {
         static let modelReady = "modelReady"
+        static let modelInstalled = "modelInstalled"
         static let lastAccessedMap = "LastAccessedMap_v1"
         static let appTheme = "appTheme"
         static let useFaceID = "useFaceID"

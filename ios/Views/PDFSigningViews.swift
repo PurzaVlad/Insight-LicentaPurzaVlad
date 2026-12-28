@@ -79,7 +79,7 @@ struct SignPDFView: View {
                 Button(isSaving ? "Saving..." : "Save") {
                     saveSignedPDF()
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryActionStyle()
                 .tint(Color("Primary"))
                 .disabled(selectedDocument == nil || isSaving)
             }
@@ -124,7 +124,7 @@ struct SignPDFView: View {
         HStack(spacing: 10) {
             Image(systemName: "signature")
                 .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.secondary)
             Slider(
                 value: Binding(
                     get: { signatureScale },
@@ -137,11 +137,11 @@ struct SignPDFView: View {
             )
             Image(systemName: "signature")
                 .font(.system(size: 18))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.secondary)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .floatingPanel(cornerRadius: 22)
     }
 
     private var signaturePanel: some View {
@@ -170,6 +170,7 @@ struct SignPDFView: View {
                                     .foregroundColor(.primary)
                                     .frame(maxWidth: .infinity, minHeight: 180, maxHeight: 180)
                                     .padding(.horizontal, 8)
+                                    .accessibilityLabel("Add this signature")
                             }
                             .buttonStyle(.plain)
                             .cornerRadius(10)
@@ -746,7 +747,7 @@ struct SignatureCaptureSheet: View {
                     Button("Save") {
                         saveSignature()
                     }
-                    .buttonStyle(.borderedProminent)
+                    .primaryActionStyle()
                     .tint(Color("Primary"))
                 }
             }

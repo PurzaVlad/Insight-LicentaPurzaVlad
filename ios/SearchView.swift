@@ -121,6 +121,8 @@ struct SearchView: View {
             SearchFeatureResult(id: "tool-arrange", title: "Arrange PDF", keywords: ["tool", "organize", "arrange", "reorder"], kind: .tool, systemIcon: "line.3.horizontal.decrease", convertIcon: nil),
             SearchFeatureResult(id: "tool-rotate", title: "Rotate PDF", keywords: ["tool", "modify", "rotate"], kind: .tool, systemIcon: "rectangle.portrait.rotate", convertIcon: nil),
             SearchFeatureResult(id: "tool-compress", title: "Compress PDF", keywords: ["tool", "modify", "compress", "reduce size"], kind: .tool, systemIcon: "arrow.down.right.and.arrow.up.left", convertIcon: nil),
+            SearchFeatureResult(id: "tool-crop", title: "Crop PDF", keywords: ["tool", "modify", "crop", "trim", "margins"], kind: .tool, systemIcon: "crop", convertIcon: nil),
+            SearchFeatureResult(id: "tool-protect", title: "Protect PDF", keywords: ["tool", "protect", "password", "lock", "encrypt"], kind: .tool, systemIcon: "lock.fill", convertIcon: nil),
             SearchFeatureResult(id: "tool-sign", title: "Sign PDF", keywords: ["tool", "protect", "sign", "signature"], kind: .tool, systemIcon: "signature", convertIcon: nil),
 
             SearchFeatureResult(id: "convert-pdf-docx", title: "PDF to DOCX", keywords: ["convert", "pdf", "docx", "word"], kind: .convert, systemIcon: nil, convertIcon: .pdfToDocx),

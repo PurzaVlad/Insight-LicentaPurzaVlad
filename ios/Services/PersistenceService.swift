@@ -59,10 +59,19 @@ class PersistenceService {
     private var lastAccessedKey: String { "\(AppConstants.UserDefaultsKeys.lastAccessedMap)_\(userID)" }
     private var keychainCurrentKeyIdAccount: String { "\(userID)_documents_encryption_current_key_id" }
 
+    /// Documents listed in the index whose file exists but could not be read this time.
+    /// They stay in the index, so a later launch can still open them.
+    private var unreadableDocumentIds: [String] = []
+    var unreadableDocumentCount: Int { unreadableDocumentIds.count }
+    /// Set when `conversations.json` exists but could not be read. The next save keeps a copy of it.
+    private var conversationsUnreadable = false
+
     private init() {}
 
     func configure(userID: String) {
         self.userID = userID
+        unreadableDocumentIds = []
+        conversationsUnreadable = false
     }
 
     // MARK: - Document Persistence
@@ -100,8 +109,9 @@ class PersistenceService {
     /// Saves the index file (document ID ordering + folders + layout preference).
     func saveIndex(documentIds: [UUID], folders: [DocumentFolder], prefersGridLayout: Bool) throws {
         do {
+            let ids = documentIds.map { $0.uuidString }
             let index = PersistedIndex(
-                documentIds: documentIds.map { $0.uuidString },
+                documentIds: ids + unreadableDocumentIds.filter { !ids.contains($0) },
                 folders: folders,
                 prefersGridLayout: prefersGridLayout
             )
@@ -131,6 +141,13 @@ class PersistenceService {
             let encoded = try JSONEncoder().encode(conversations)
             let encrypted = try encrypt(encoded, context: aadConversations)
             let url = try conversationsURL()
+            if conversationsUnreadable {
+                let backup = url.deletingLastPathComponent().appendingPathComponent("conversations.unreadable.json")
+                if !fileManager.fileExists(atPath: backup.path) {
+                    try fileManager.moveItem(at: url, to: backup)
+                }
+                conversationsUnreadable = false
+            }
             try writeMetadataFile(encrypted, to: url)
             AppLogger.persistence.debug("Saved \(conversations.count) conversations")
         } catch let error as PersistenceError {
@@ -143,11 +160,17 @@ class PersistenceService {
     /// Loads conversations. Tries `conversations.json` first; falls back to legacy monolithic file.
     func loadConversations() throws -> [PersistedConversation] {
         // New format
-        if let url = try? conversationsURL(),
-           let data = try? Data(contentsOf: url), !data.isEmpty,
-           let decrypted = try? decryptIfNeeded(data, context: aadConversations),
-           let conversations = try? JSONDecoder().decode([PersistedConversation].self, from: decrypted) {
-            return conversations
+        let url = try conversationsURL()
+        if fileManager.fileExists(atPath: url.path) {
+            do {
+                let decrypted = try decryptIfNeeded(try Data(contentsOf: url), context: aadConversations)
+                let conversations = try JSONDecoder().decode([PersistedConversation].self, from: decrypted)
+                conversationsUnreadable = false
+                return conversations
+            } catch {
+                conversationsUnreadable = true
+                throw error
+            }
         }
         // Legacy fallback — read from old monolith
         let legacyURL = try getDocumentsFileURL()
@@ -160,16 +183,29 @@ class PersistenceService {
     /// Loads documents. Tries fragmented format first; falls back to legacy monolithic file (with auto-migration).
     func loadDocuments() throws -> (documents: [Document], folders: [DocumentFolder], prefersGridLayout: Bool) {
         // Try new fragmented format
-        if let index = try? loadIndex() {
+        // An index that exists but can't be read is an error, never an empty library:
+        // the next save would overwrite it.
+        if fileManager.fileExists(atPath: try indexURL().path) {
+            let index: PersistedIndex
+            do {
+                index = try loadIndex()
+            } catch let error as PersistenceError {
+                throw error
+            } catch {
+                throw PersistenceError.vaultUnavailable(error)
+            }
             var documents: [Document] = []
+            var unreadable: [String] = []
             for uuidStr in index.documentIds {
                 guard let id = UUID(uuidString: uuidStr) else { continue }
-                if let doc = try? loadDocumentFile(id: id) {
-                    documents.append(doc)
-                } else {
-                    AppLogger.persistence.warning("Missing document file for id \(uuidStr) — skipping")
+                do {
+                    documents.append(try loadDocumentFile(id: id))
+                } catch {
+                    AppLogger.persistence.error("Could not read document \(uuidStr): \(error.localizedDescription)")
+                    if fileManager.fileExists(atPath: try documentURL(id: id).path) { unreadable.append(uuidStr) }
                 }
             }
+            unreadableDocumentIds = unreadable
             AppLogger.persistence.info("Loaded \(documents.count) documents + \(index.folders.count) folders (fragmented)")
             return (documents, index.folders, index.prefersGridLayout)
         }
@@ -731,6 +767,8 @@ class PersistenceService {
         if fileManager.fileExists(atPath: legacyURL.path) {
             try fileManager.removeItem(at: legacyURL)
         }
+        unreadableDocumentIds = []
+        conversationsUnreadable = false
         UserDefaults.standard.removeObject(forKey: legacyUserDefaultsKey)
         UserDefaults.standard.removeObject(forKey: AppConstants.UserDefaultsKeys.lastKeyRotationMajorVersion)
         deleteAllVaultKeys()

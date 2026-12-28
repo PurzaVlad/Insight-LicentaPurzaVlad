@@ -1,10 +1,18 @@
 import SwiftUI
 
 struct LoadingScreenView: View {
-    var isModelInstalling: Bool = false
-    var downloadProgress: Double = 0
+    /// Opens the app without waiting for the model.
+    var onContinue: () -> Void
+    @ObservedObject private var status = ModelStatus.shared
     @Environment(\.colorScheme) private var colorScheme
     @State private var circleOffset: CGFloat = 16.3
+
+    private var continueTitle: String {
+        switch status.phase {
+        case .failed, .waitingForWiFi: return "Continue Without AI"
+        default: return "Continue in Background"
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -16,7 +24,7 @@ struct LoadingScreenView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: 100, height: 100)
-                    .accessibilityLabel("LogoComplet")
+                    .accessibilityLabel("Insight")
                     .overlay {
                         Rectangle()
                             .fill(.background)
@@ -33,49 +41,33 @@ struct LoadingScreenView: View {
                             .compositingGroup()
                     }
 
-                if isModelInstalling {
-                    if downloadProgress > 0 && downloadProgress < 1.0 {
-                        VStack(spacing: 8) {
-                            ProgressView(value: downloadProgress)
-                                .progressViewStyle(.linear)
-                                .tint(Color("Primary"))
-                                .frame(width: 220)
-                            Text("\(Int(downloadProgress * 100))%")
-                                .font(.system(size: 13, weight: .regular))
-                                .foregroundStyle(.secondary)
-                        }
-                    } else if downloadProgress >= 1.0 {
-                        VStack(spacing: 8) {
-                            ProgressView()
-                                .tint(Color("Primary"))
-                            Text("Initializing model…")
-                                .font(.system(size: 13, weight: .regular))
-                                .foregroundStyle(.secondary)
-                        }
-                    } else {
-                        Text("We are setting everything up for you...")
-                            .font(.system(size: 15, weight: .regular))
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
+                if status.phase != .off {
+                    ModelStatusBanner()
+                        .padding(16)
+                        .frame(maxWidth: 340)
+                    Button(continueTitle, action: onContinue)
+                        .secondaryActionStyle()
                 }
             }
+            .padding(24)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear {
-            Task {
+        .task {
+            do {
                 while !Task.isCancelled {
                     circleOffset = 16.3
                     withAnimation(.easeInOut(duration: 1.5)) {
                         circleOffset = -16.3
                     }
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    try await Task.sleep(nanoseconds: 1_500_000_000)
 
                     withAnimation(.easeInOut(duration: 1.5)) {
                         circleOffset = 16.3
                     }
-                    try? await Task.sleep(nanoseconds: 2_400_000_000)
+                    try await Task.sleep(nanoseconds: 2_400_000_000)
                 }
+            } catch {
+                // The screen went away.
             }
         }
     }
@@ -106,7 +98,7 @@ struct LoadingScreenView2: View {
                             .frame(width: 64.4, height: 64.4)
                             .offset(y: circleOffset)
                     }
-                    .accessibilityLabel("LogoComplet")
+                    .accessibilityLabel("Insight")
 
                 Rectangle()
                     .fill(Color.gray.opacity(0.14))
@@ -124,20 +116,22 @@ struct LoadingScreenView2: View {
                     .compositingGroup()
             }
         }
-        .onAppear {
-            Task {
+        .task {
+            do {
                 while !Task.isCancelled {
                     circleOffset = 16.3
                     withAnimation(.easeInOut(duration: 1.5)) {
                         circleOffset = -16.3
                     }
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    try await Task.sleep(nanoseconds: 1_500_000_000)
 
                     withAnimation(.easeInOut(duration: 1.5)) {
                         circleOffset = 16.3
                     }
-                    try? await Task.sleep(nanoseconds: 2_400_000_000)
+                    try await Task.sleep(nanoseconds: 2_400_000_000)
                 }
+            } catch {
+                // The screen went away.
             }
         }
     }

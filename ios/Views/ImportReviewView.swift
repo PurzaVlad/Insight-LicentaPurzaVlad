@@ -204,9 +204,7 @@ struct ImportReviewView: View {
 
     private func changeKeyword(_ document: Document, to keyword: String) {
         let updated = document.with(keywordsResume: keyword)
-        if let idx = documentManager.documents.firstIndex(where: { $0.id == document.id }) {
-            documentManager.documents[idx] = updated
-        }
+        documentManager.updateKeywords(for: document.id, to: keyword)
         if let idx = snapshotDocuments.firstIndex(where: { $0.id == document.id }) {
             snapshotDocuments[idx] = updated
         }

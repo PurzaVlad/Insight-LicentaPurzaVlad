@@ -105,7 +105,7 @@ struct ToolsView: View {
                 SettingsView()
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
-                    .modifier(SharedSettingsSheetBackgroundModifier())
+                    .legacySheetMaterial()
             }
             .onAppear {
                 handlePendingDeepLinkIfNeeded()
@@ -360,8 +360,7 @@ private struct ToolsPDFPickerView: View {
                     didAdvance = true
                     onDone(selectedIds)
                 }
-                .foregroundColor(.primary)
-                .buttonStyle(.borderedProminent)
+                .primaryActionStyle()
                 .tint(Color("Primary"))
                 .disabled(selectedIds.isEmpty)
             }
@@ -653,7 +652,7 @@ struct CompressPDFView: View {
                 Button(isSaving ? "Compressing..." : "Compress") {
                     compressSelected()
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryActionStyle()
                 .tint(Color("Primary"))
                 .disabled(selectedDocument == nil || isSaving)
             }
@@ -818,7 +817,7 @@ struct ProtectPDFView: View {
                 Button(isSaving ? "Securing..." : "Protect") {
                     protectSelected()
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryActionStyle()
                 .tint(Color("Primary"))
                 .disabled(selectedDocument == nil || isSaving)
             }
@@ -944,13 +943,13 @@ struct ComingSoonView: View {
         VStack(spacing: 12) {
             Image(systemName: "clock")
                 .font(.system(size: 34, weight: .regular))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.secondary)
             Text("\(title) is coming soon.")
                 .font(.headline)
                 .foregroundStyle(.primary)
             Text("We’ll add this feature in a future update.")
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.secondary)
         }
         .padding()
         .navigationTitle(title)
