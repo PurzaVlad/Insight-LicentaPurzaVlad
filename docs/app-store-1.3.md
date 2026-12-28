@@ -1,9 +1,9 @@
-# App Store: Insight 1.2
+# App Store: Insight 1.3
 
 ## What's New
 
 ```
-Insight 1.2 brings a better AI model and a safer home for your documents.
+Insight 1.3 brings a better AI model and a safer home for your documents.
 
 • New on-device AI model: more accurate answers and summaries
 • Back up and restore: save all your documents in one password-protected file and bring them back on any iPhone
