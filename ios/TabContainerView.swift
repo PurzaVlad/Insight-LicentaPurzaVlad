@@ -300,6 +300,7 @@ struct TabContainerView: View {
                 .environmentObject(authService)
                 .environmentObject(lockManager)
         }
+        .task { await AgeSignal.refresh() }
         .onChange(of: scenePhase) { phase in
             if phase == .background {
                 lockManager.lastBackgroundDate = Date()

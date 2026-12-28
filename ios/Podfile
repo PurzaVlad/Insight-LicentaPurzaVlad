@@ -75,8 +75,10 @@ target 'Insight' do
       end
 
       # Some local pod states miss Public/glog header links; ensure Folly can
-      # resolve <glog/logging.h> directly from pod sources.
-      if target.name == 'RCT-Folly'
+      # resolve <glog/logging.h> directly from pod sources. Only then: glog/src
+      # also has a demangle.h, which breaks Folly's Demangle.cpp.
+      glog_header = File.join(installer.sandbox.root.to_s, 'Headers/Public/glog/glog/logging.h')
+      if target.name == 'RCT-Folly' && !File.exist?(glog_header)
         target.build_configurations.each do |config|
           header_paths = config.build_settings['HEADER_SEARCH_PATHS'] || '$(inherited)'
           unless header_paths.include?('"${PODS_ROOT}/glog/src"')
